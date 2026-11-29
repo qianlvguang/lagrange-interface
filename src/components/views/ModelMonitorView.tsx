@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion } from 'framer-motion';
-import { Activity, Cpu, RefreshCw, Server } from 'lucide-react';
+import { Activity, Cpu, Link2, RefreshCw, Server } from 'lucide-react';
 import { useLagrange } from '../../context/LagrangeContext';
 import type { ModelRuntimeStatus } from '../../types/lagrange';
 import { AnimatedNumber } from '../common/AnimatedNumber';
@@ -8,14 +8,21 @@ import { GlassCard } from '../common/GlassCard';
 import { SignalLight } from '../common/SignalLight';
 
 const ROLE_LABEL: Record<string, string> = {
-  vlm_audit: 'VLM 视觉审计',
+  vlm_audit: 'VLM 理解 / 总结 / 图文核验',
   embedding: '多模态向量化',
   reranker: '检索重排',
   image_gen: '程序化/扩散生图',
 };
 
 export const ModelMonitorView: React.FC = () => {
-  const { models, pipelines, pingModel, setModelStatus } = useLagrange();
+  const {
+    models,
+    pipelines,
+    ragModelBindings,
+    updateRagModelBindings,
+    pingModel,
+    setModelStatus,
+  } = useLagrange();
 
   const modelPipeline = pipelines.find((p) => p.id === 'model')!;
   const runningCount = models.filter((m) => m.status === 'running').length;
@@ -23,6 +30,10 @@ export const ModelMonitorView: React.FC = () => {
     models.reduce((acc, m) => acc + m.latencyMs, 0) / Math.max(1, models.length)
   );
   const totalQps = models.reduce((acc, m) => acc + (m.status === 'offline' ? 0 : m.qps), 0);
+
+  const embedModels = models.filter((m) => m.role === 'embedding');
+  const rerankModels = models.filter((m) => m.role === 'reranker');
+  const vlmModels = models.filter((m) => m.role === 'vlm_audit');
 
   const renderSparkline = (values: number[], stroke: string) => {
     const w = 180;
@@ -65,20 +76,97 @@ export const ModelMonitorView: React.FC = () => {
               status={modelPipeline.status}
               size="sm"
               showText
-              label={`模型集群 · ${modelPipeline.status === 'connected' ? '全节点健康' : modelPipeline.status === 'degraded' ? '存在降级节点' : '离线'}`}
+              label={`模型集群 · ${
+                modelPipeline.status === 'connected'
+                  ? '全节点健康'
+                  : modelPipeline.status === 'degraded'
+                    ? '存在降级节点'
+                    : '离线'
+              }`}
             />
             <span className="text-xs font-mono text-[#8C887F]">
               {modelPipeline.version}
             </span>
           </div>
           <h1 className="font-serif text-3xl font-semibold text-[#1C1B18]">
-            模型运行状态监控
+            模型运行监控与 RAG 算力绑定
           </h1>
           <p className="text-sm text-[#5F5C55] mt-1">
-            实时查看 VLM、Embedding、Reranker 与生图渲染模型的运行存活、显存占用及 P95 推理延迟
+            监测本地部署的大模型（含 Qwen3.8-Flash-Next）存活状态与显存占用，并直接供能 RAG 检索、总结与图文核验
           </p>
         </div>
       </div>
+
+      {/* RAG Pipeline Model Binding Panel */}
+      <GlassCard padding="md" className="bg-gradient-to-br from-[#FFFDF8]/82 to-[#F5ECE4]/68">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div className="flex items-center gap-2">
+            <Link2 className="w-4 h-4 text-[#D97757]" />
+            <h2 className="text-sm font-semibold text-[#1C1B18]">
+              RAG 链路已部署模型绑定槽位
+            </h2>
+          </div>
+          <span className="text-[11px] text-[#5F5C55]">
+            Qwen3.8-Flash-Next 负责封闭世界 Doc 总结、灰区对齐核验与检索研判
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {[
+            {
+              label: 'Embedding 向量槽位',
+              value: ragModelBindings.embeddingModelId,
+              options: embedModels,
+              onChange: (val: string) =>
+                updateRagModelBindings({ embeddingModelId: val }),
+            },
+            {
+              label: 'Reranker 重排槽位',
+              value: ragModelBindings.rerankerModelId,
+              options: rerankModels,
+              onChange: (val: string) =>
+                updateRagModelBindings({ rerankerModelId: val }),
+            },
+            {
+              label: 'VLM 理解 / 总结 / 核验槽位',
+              value: ragModelBindings.vlmModelId,
+              options: vlmModels,
+              onChange: (val: string) =>
+                updateRagModelBindings({ vlmModelId: val }),
+            },
+          ].map((slot) => {
+            const bound = models.find((m) => m.id === slot.value);
+            const sig =
+              bound?.status === 'running'
+                ? 'connected'
+                : bound?.status === 'offline'
+                  ? 'disconnected'
+                  : 'degraded';
+            return (
+              <div
+                key={slot.label}
+                className="p-3 rounded-2xl bg-white/75 border border-white space-y-1.5"
+              >
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-[#5F5C55]">{slot.label}</span>
+                  <SignalLight status={sig} size="sm" showText />
+                </div>
+                <select
+                  value={slot.value}
+                  onChange={(e) => slot.onChange(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-xl glass-inset text-xs font-mono text-[#1C1B18] focus:outline-none"
+                >
+                  {slot.options.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} ({m.status})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            );
+          })}
+        </div>
+      </GlassCard>
 
       {/* Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -128,6 +216,11 @@ export const ModelMonitorView: React.FC = () => {
                 ? '#9E9A90'
                 : '#C07A28';
 
+          const isBoundToRag =
+            m.id === ragModelBindings.embeddingModelId ||
+            m.id === ragModelBindings.rerankerModelId ||
+            m.id === ragModelBindings.vlmModelId;
+
           return (
             <GlassCard key={m.id} padding="lg" className="flex flex-col gap-3.5">
               <div className="flex items-start justify-between gap-2">
@@ -137,6 +230,11 @@ export const ModelMonitorView: React.FC = () => {
                     <h3 className="text-sm font-semibold text-[#1C1B18] truncate">
                       {m.name}
                     </h3>
+                    {isBoundToRag && (
+                      <span className="px-1.5 py-0.5 rounded bg-[#D97757]/14 text-[#C66343] text-[9.5px] font-medium shrink-0">
+                        RAG 已绑定
+                      </span>
+                    )}
                   </div>
                   <div className="text-[11px] text-[#5F5C55] mt-1">
                     {ROLE_LABEL[m.role] ?? m.role} · {m.family}

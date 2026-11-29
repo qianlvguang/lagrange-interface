@@ -12,52 +12,72 @@ import {
   INITIAL_DOCS,
   INITIAL_EVENTS,
   INITIAL_MODELS,
+  INITIAL_MOUNTS,
   INITIAL_PIPELINES,
+  INITIAL_RAG_MODEL_BINDINGS,
   INITIAL_THROUGHPUT,
 } from '../data/seedData';
 import {
   probeModelRuntime,
   probePipelineHealth,
+  runDocIntelligenceSummary,
+  runLocalAlignmentBreakdown,
+  runVlmMountVerify,
   syncBindAssetToDoc,
   syncCreateDocFromImage,
   syncSubmitAuditVerdict,
+  type DocIntelligenceSummaryResult,
 } from '../services/pipelineAdapter';
 import type {
   ActivityEvent,
+  AssetMount,
   AssetUsage,
+  AssetsAuditSubTab,
   AuditStatus,
+  DocNamespace,
   DocPriority,
+  DocReviewState,
   GenAuditSample,
   ImageAsset,
+  InfraSubTab,
   ModelRuntime,
   ModelRuntimeStatus,
+  MountConfirmState,
+  MountRole,
+  MountType,
   NavTab,
   PipelineEndpointConfig,
   PipelineId,
   ProbeResult,
   RagDoc,
+  RagModelBindings,
+  RagSubTab,
   SignalStatus,
   ThroughputPoint,
   ToastItem,
 } from '../types/lagrange';
 
-const STORAGE_KEY = 'lagrange_console_state_v1';
+const STORAGE_KEY = 'lagrange_console_state_v3';
 
 interface PersistedState {
   pipelines: PipelineEndpointConfig[];
   assets: ImageAsset[];
   docs: RagDoc[];
+  mounts: AssetMount[];
   samples: GenAuditSample[];
   models: ModelRuntime[];
+  ragModelBindings: RagModelBindings;
   events: ActivityEvent[];
 }
 
 interface CreateDocPayload {
   id: string;
+  namespace: DocNamespace;
   title: string;
   domain: string;
   priority: DocPriority;
   summary: string;
+  bodyMarkdown?: string;
   rules: string[];
   aliases: string[];
   assetIds: string[];
@@ -79,11 +99,22 @@ interface UploadAssetPayload {
 interface LagrangeContextValue {
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
+  ragSubTab: RagSubTab;
+  setRagSubTab: (tab: RagSubTab) => void;
+  ragNamespace: DocNamespace;
+  setRagNamespace: (ns: DocNamespace) => void;
+  assetsAuditTab: AssetsAuditSubTab;
+  setAssetsAuditTab: (tab: AssetsAuditSubTab) => void;
+  infraTab: InfraSubTab;
+  setInfraTab: (tab: InfraSubTab) => void;
+
   pipelines: PipelineEndpointConfig[];
   assets: ImageAsset[];
   docs: RagDoc[];
+  mounts: AssetMount[];
   samples: GenAuditSample[];
   models: ModelRuntime[];
+  ragModelBindings: RagModelBindings;
   events: ActivityEvent[];
   throughput: ThroughputPoint[];
   toasts: ToastItem[];
@@ -97,10 +128,10 @@ interface LagrangeContextValue {
   selectedAssetId: string | null;
   setSelectedAssetId: (id: string | null) => void;
 
-  // Cross-view contextual navigation
+  // Cross-view & cross-namespace contextual navigation
+  openDocInStudio: (docId: string, subTab?: RagSubTab) => void;
   inspectAssetInHub: (assetId: string) => void;
   inspectSampleInAudit: (sampleId: string) => void;
-  inspectDocInRag: (docId: string) => void;
 
   createDocModalOpen: boolean;
   createDocPresetAssetIds: string[];
@@ -118,11 +149,31 @@ interface LagrangeContextValue {
   uploadImageAsset: (payload: UploadAssetPayload) => ImageAsset;
   updateAssetUsage: (assetId: string, usage: AssetUsage) => void;
 
-  // RAG Doc actions
+  // Filesystem Mount & RAG Studio actions
+  mountAssetToDoc: (
+    assetId: string,
+    docId: string,
+    mountType: MountType,
+    role: MountRole,
+    confirmState?: MountConfirmState
+  ) => Promise<void>;
+  confirmAssetMount: (mountId: string) => Promise<void>;
+  unmountAsset: (mountId: string) => Promise<void>;
+  markDocReviewState: (docId: string, state: DocReviewState) => void;
+  linkDocsBidirectional: (docAId: string, docBId: string) => void;
+  verifyMountWithDeployedVlm: (docId: string, assetId: string) => Promise<{
+    ok: boolean;
+    vlmScore: number;
+    verdict: string;
+    recommendedMountType: MountType;
+  }>;
+  summarizeDocWithModel: (docId: string) => Promise<DocIntelligenceSummaryResult>;
+  createDocFromImages: (payload: CreateDocPayload) => Promise<RagDoc>;
+
+  // Legacy aliases kept for compatibility
   bindAssetToDoc: (docId: string, assetId: string, makePrimary?: boolean) => Promise<void>;
   unbindAssetFromDoc: (docId: string, assetId: string) => Promise<void>;
   setDocPrimaryAsset: (docId: string, assetId: string) => Promise<void>;
-  createDocFromImages: (payload: CreateDocPayload) => Promise<RagDoc>;
 
   // Gen Audit actions
   submitAuditVerdict: (
@@ -132,9 +183,10 @@ interface LagrangeContextValue {
     auditorNote: string
   ) => Promise<void>;
 
-  // Model runtime actions
+  // Model runtime & RAG bindings
   pingModel: (modelId: string) => Promise<void>;
   setModelStatus: (modelId: string, status: ModelRuntimeStatus) => void;
+  updateRagModelBindings: (patch: Partial<RagModelBindings>) => void;
 
   // State reset
   resetWorkspaceData: () => void;
@@ -143,8 +195,7 @@ interface LagrangeContextValue {
 const LagrangeContext = createContext<LagrangeContextValue | null>(null);
 
 function nowTimeStr(): string {
-  const d = new Date();
-  return d.toTimeString().slice(0, 8);
+  return new Date().toTimeString().slice(0, 8);
 }
 
 function nowDateTimeStr(): string {
@@ -162,6 +213,7 @@ function loadInitialState(): PersistedState {
         Array.isArray(parsed.pipelines) &&
         Array.isArray(parsed.assets) &&
         Array.isArray(parsed.docs) &&
+        Array.isArray(parsed.mounts) &&
         Array.isArray(parsed.samples) &&
         Array.isArray(parsed.models)
       ) {
@@ -169,21 +221,25 @@ function loadInitialState(): PersistedState {
           pipelines: parsed.pipelines,
           assets: parsed.assets,
           docs: parsed.docs,
+          mounts: parsed.mounts,
           samples: parsed.samples,
           models: parsed.models,
+          ragModelBindings: parsed.ragModelBindings ?? INITIAL_RAG_MODEL_BINDINGS,
           events: Array.isArray(parsed.events) ? parsed.events : INITIAL_EVENTS,
         };
       }
     }
   } catch {
-    // Fallback to initial seed data
+    // Fallback to seed data
   }
   return {
     pipelines: INITIAL_PIPELINES,
     assets: INITIAL_ASSETS,
     docs: INITIAL_DOCS,
+    mounts: INITIAL_MOUNTS,
     samples: INITIAL_AUDIT_SAMPLES,
     models: INITIAL_MODELS,
+    ragModelBindings: INITIAL_RAG_MODEL_BINDINGS,
     events: INITIAL_EVENTS,
   };
 }
@@ -192,11 +248,20 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const initial = useMemo(() => loadInitialState(), []);
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [ragSubTab, setRagSubTab] = useState<RagSubTab>('review');
+  const [ragNamespace, setRagNamespace] = useState<DocNamespace>('wiki');
+  const [assetsAuditTab, setAssetsAuditTab] = useState<AssetsAuditSubTab>('assets');
+  const [infraTab, setInfraTab] = useState<InfraSubTab>('models');
+
   const [pipelines, setPipelines] = useState<PipelineEndpointConfig[]>(initial.pipelines);
   const [assets, setAssets] = useState<ImageAsset[]>(initial.assets);
   const [docs, setDocs] = useState<RagDoc[]>(initial.docs);
+  const [mounts, setMounts] = useState<AssetMount[]>(initial.mounts);
   const [samples, setSamples] = useState<GenAuditSample[]>(initial.samples);
   const [models, setModels] = useState<ModelRuntime[]>(initial.models);
+  const [ragModelBindings, setRagModelBindings] = useState<RagModelBindings>(
+    initial.ragModelBindings
+  );
   const [events, setEvents] = useState<ActivityEvent[]>(initial.events);
   const [throughput] = useState<ThroughputPoint[]>(INITIAL_THROUGHPUT);
 
@@ -219,15 +284,17 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         pipelines,
         assets,
         docs,
+        mounts,
         samples,
         models,
+        ragModelBindings,
         events: events.slice(0, 24),
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
-      // Ignore storage quota errors
+      // Ignore quota errors
     }
-  }, [pipelines, assets, docs, samples, models, events]);
+  }, [pipelines, assets, docs, mounts, samples, models, ragModelBindings, events]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -237,9 +304,7 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     (toast: Omit<ToastItem, 'id'>) => {
       const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
-      window.setTimeout(() => {
-        dismissToast(id);
-      }, 3600);
+      window.setTimeout(() => dismissToast(id), 3600);
     },
     [dismissToast]
   );
@@ -256,24 +321,34 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     []
   );
 
-  const openCreateDocModal = useCallback((presetAssetIds: string[] = []) => {
-    setCreateDocPresetAssetIds(presetAssetIds);
-    setCreateDocModalOpen(true);
-  }, []);
+  const openDocInStudio = useCallback(
+    (docId: string, subTab: RagSubTab = 'review') => {
+      const target = docs.find((d) => d.id === docId);
+      if (target) {
+        setRagNamespace(target.namespace);
+      }
+      setSelectedDocId(docId);
+      setRagSubTab(subTab);
+      setActiveTab('rag-studio');
+    },
+    [docs]
+  );
 
   const inspectAssetInHub = useCallback((assetId: string) => {
     setSelectedAssetId(assetId);
-    setActiveTab('assets');
+    setAssetsAuditTab('assets');
+    setActiveTab('assets-audit');
   }, []);
 
   const inspectSampleInAudit = useCallback((sampleId: string) => {
     setSelectedSampleId(sampleId);
-    setActiveTab('gen-audit');
+    setAssetsAuditTab('audit');
+    setActiveTab('assets-audit');
   }, []);
 
-  const inspectDocInRag = useCallback((docId: string) => {
-    setSelectedDocId(docId);
-    setActiveTab('rag-match');
+  const openCreateDocModal = useCallback((presetAssetIds: string[] = []) => {
+    setCreateDocPresetAssetIds(presetAssetIds);
+    setCreateDocModalOpen(true);
   }, []);
 
   const closeCreateDocModal = useCallback(() => {
@@ -306,8 +381,7 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             : p
         )
       );
-      const targetName =
-        pipelines.find((p) => p.id === id)?.name ?? id;
+      const targetName = pipelines.find((p) => p.id === id)?.name ?? id;
       const statusLabel =
         status === 'connected'
           ? '已接入'
@@ -319,7 +393,7 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       appendEvent({
         pipeline: id,
         title: `${targetName}信号灯切换为「${statusLabel}」`,
-        detail: `由控制台状态栏触发信号灯联调切换，拓扑图流光已实时同步。`,
+        detail: '拓扑流光与工作台连接指示器已实时同步。',
         tone:
           status === 'connected'
             ? 'success'
@@ -401,13 +475,13 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setAssets((prev) => [newAsset, ...prev]);
       appendEvent({
         pipeline: 'asset',
-        title: `新图片资产入库：${newAsset.nameZh}`,
-        detail: `ID ${newAsset.id} · 用途 ${newAsset.usage} · 已写入统一图片资产台账。`,
+        title: `新图片 Inode 入库：${newAsset.nameZh}`,
+        detail: `ID ${newAsset.id} · 已注册到资产管理池，等待挂载至 /wiki 或 /templates。`,
         tone: 'success',
       });
       pushToast({
         title: `已入库图片资产「${newAsset.nameZh}」`,
-        description: '可直接用于生图或点击「以此图新建 Doc」建档。',
+        description: '可在详情抽屉点击「以此图新建 Doc」直接挂载建档。',
         tone: 'success',
       });
       return newAsset;
@@ -422,21 +496,70 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
       pushToast({
         title: '资产管线用途已更新',
-        description: `资产 ${assetId} 已标记为 ${usage === 'both' ? '生图 + RAG 双管线共享' : usage === 'imggen' ? '仅生图管线' : '仅 RAG 管线'}`,
+        description: `资产 ${assetId} 已标记为 ${
+          usage === 'both' ? '生图 + RAG 双管线共享' : usage === 'imggen' ? '仅生图管线' : '仅 RAG 管线'
+        }`,
         tone: 'info',
       });
     },
     [pushToast]
   );
 
-  const bindAssetToDoc = useCallback(
-    async (docId: string, assetId: string, makePrimary = false) => {
+  const mountAssetToDoc = useCallback(
+    async (
+      assetId: string,
+      docId: string,
+      mountType: MountType,
+      role: MountRole,
+      confirmState: MountConfirmState = 'confirmed'
+    ) => {
       const targetDoc = docs.find((d) => d.id === docId);
-      if (!targetDoc) return;
+      const targetAsset = assets.find((a) => a.id === assetId);
+      if (!targetDoc || !targetAsset) return;
+
+      const { total, signals } = runLocalAlignmentBreakdown(targetDoc, targetAsset);
+      const existing = mounts.find(
+        (m) => m.assetId === assetId && m.targetDocId === docId
+      );
+
+      if (existing) {
+        setMounts((prev) =>
+          prev.map((m) =>
+            m.id === existing.id
+              ? {
+                  ...m,
+                  mountType,
+                  role,
+                  confirmState,
+                  confirmedAt: confirmState === 'confirmed' ? nowDateTimeStr() : m.confirmedAt,
+                }
+              : m
+          )
+        );
+      } else {
+        const newMount: AssetMount = {
+          id: `mnt_${Date.now().toString(36)}`,
+          assetId,
+          targetDocId: docId,
+          namespace: targetDoc.namespace,
+          mountPath: targetDoc.mountPath,
+          mountType,
+          role,
+          confirmState,
+          confidence: Number((total / 100).toFixed(2)),
+          alignmentSignals: signals,
+          confirmedAt: confirmState === 'confirmed' ? nowDateTimeStr() : undefined,
+        };
+        setMounts((prev) => [newMount, ...prev]);
+      }
+
       const nextBound = targetDoc.boundAssetIds.includes(assetId)
         ? targetDoc.boundAssetIds
         : [...targetDoc.boundAssetIds, assetId];
-      const nextPrimary = makePrimary || !targetDoc.primaryAssetId ? assetId : targetDoc.primaryAssetId;
+      const nextPrimary =
+        mountType === 'canonical' || !targetDoc.primaryAssetId
+          ? assetId
+          : targetDoc.primaryAssetId;
 
       setDocs((prev) =>
         prev.map((d) =>
@@ -446,18 +569,21 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 boundAssetIds: nextBound,
                 primaryAssetId: nextPrimary,
                 candidateAssetIds: d.candidateAssetIds.filter((c) => c !== assetId),
-                matchStatus: 'matched',
+                matchStatus: confirmState === 'confirmed' ? 'matched' : 'pending',
                 updatedAt: nowDateTimeStr(),
               }
             : d
         )
       );
+
       setAssets((prev) =>
         prev.map((a) =>
           a.id === assetId
             ? {
                 ...a,
-                boundDocIds: a.boundDocIds.includes(docId) ? a.boundDocIds : [...a.boundDocIds, docId],
+                boundDocIds: a.boundDocIds.includes(docId)
+                  ? a.boundDocIds
+                  : [...a.boundDocIds, docId],
                 usage: a.usage === 'imggen' ? 'both' : a.usage,
               }
             : a
@@ -465,40 +591,53 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
 
       const ragConfig = pipelines.find((p) => p.id === 'rag') ?? INITIAL_PIPELINES[1];
-      const sync = await syncBindAssetToDoc(ragConfig, docId, nextBound, nextPrimary);
-      const assetName = assets.find((a) => a.id === assetId)?.nameZh ?? assetId;
+      await syncBindAssetToDoc(ragConfig, docId, nextBound, nextPrimary);
+
       appendEvent({
         pipeline: 'rag',
-        title: `Doc 匹配绑定：${targetDoc.title}`,
-        detail: `已绑定资产「${assetName}」(${assetId})。${sync.note}`,
+        title: `图片挂载：${targetAsset.nameZh} → ${targetDoc.namespace === 'wiki' ? '/wiki' : '/templates'}`,
+        detail: `挂载路径 ${targetDoc.mountPath} (${mountType} · ${confirmState})`,
         tone: 'success',
       });
       pushToast({
-        title: `已为 Doc 绑定资产「${assetName}」`,
-        description: sync.note,
+        title: `已挂载「${targetAsset.nameZh}」至 ${targetDoc.namespace === 'wiki' ? 'Wiki' : 'Template'}`,
+        description: `${targetDoc.mountPath} (${mountType})`,
         tone: 'success',
       });
     },
-    [appendEvent, assets, docs, pipelines, pushToast]
+    [appendEvent, assets, docs, mounts, pipelines, pushToast]
   );
 
-  const unbindAssetFromDoc = useCallback(
-    async (docId: string, assetId: string) => {
-      const targetDoc = docs.find((d) => d.id === docId);
-      if (!targetDoc) return;
-      const nextBound = targetDoc.boundAssetIds.filter((id) => id !== assetId);
-      const nextPrimary =
-        targetDoc.primaryAssetId === assetId ? nextBound[0] ?? null : targetDoc.primaryAssetId;
+  const confirmAssetMount = useCallback(
+    async (mountId: string) => {
+      const m = mounts.find((x) => x.id === mountId);
+      if (!m) return;
+      await mountAssetToDoc(m.assetId, m.targetDocId, m.mountType, m.role, 'confirmed');
+    },
+    [mountAssetToDoc, mounts]
+  );
+
+  const unmountAsset = useCallback(
+    async (mountId: string) => {
+      const target = mounts.find((m) => m.id === mountId);
+      if (!target) return;
+      const remainingForDoc = mounts.filter(
+        (m) => m.targetDocId === target.targetDocId && m.id !== mountId
+      );
+      setMounts((prev) => prev.filter((m) => m.id !== mountId));
+
+      const nextBound = remainingForDoc.map((m) => m.assetId);
+      const nextPrimary = remainingForDoc[0]?.assetId ?? null;
       const nextStatus =
-        nextBound.length > 0
+        remainingForDoc.some((m) => m.confirmState === 'confirmed')
           ? 'matched'
-          : targetDoc.candidateAssetIds.length > 0
+          : remainingForDoc.length > 0
             ? 'pending'
             : 'unmatched';
 
       setDocs((prev) =>
         prev.map((d) =>
-          d.id === docId
+          d.id === target.targetDocId
             ? {
                 ...d,
                 boundAssetIds: nextBound,
@@ -511,55 +650,249 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
       setAssets((prev) =>
         prev.map((a) =>
-          a.id === assetId
-            ? { ...a, boundDocIds: a.boundDocIds.filter((d) => d !== docId) }
+          a.id === target.assetId
+            ? {
+                ...a,
+                boundDocIds: a.boundDocIds.filter((id) => id !== target.targetDocId),
+              }
             : a
         )
       );
-      const ragConfig = pipelines.find((p) => p.id === 'rag') ?? INITIAL_PIPELINES[1];
-      await syncBindAssetToDoc(ragConfig, docId, nextBound, nextPrimary);
-      pushToast({
-        title: '已解除资产与 Doc 的绑定',
-        tone: 'info',
-      });
+      pushToast({ title: '已卸载图片挂载点', tone: 'info' });
     },
-    [docs, pipelines, pushToast]
+    [mounts, pushToast]
+  );
+
+  const markDocReviewState = useCallback(
+    (docId: string, state: DocReviewState) => {
+      setDocs((prev) =>
+        prev.map((d) =>
+          d.id === docId ? { ...d, reviewState: state, updatedAt: nowDateTimeStr() } : d
+        )
+      );
+      const label =
+        state === 'approved' ? '审阅通过' : state === 'needs_revision' ? '标记需修订' : '重置未审';
+      pushToast({ title: `文档状态更新为「${label}」`, tone: state === 'approved' ? 'success' : 'warning' });
+    },
+    [pushToast]
+  );
+
+  const linkDocsBidirectional = useCallback(
+    (docAId: string, docBId: string) => {
+      if (docAId === docBId) return;
+      setDocs((prev) =>
+        prev.map((d) => {
+          if (d.id === docAId && !d.linkedDocIds.includes(docBId)) {
+            return { ...d, linkedDocIds: [...d.linkedDocIds, docBId] };
+          }
+          if (d.id === docBId && !d.linkedDocIds.includes(docAId)) {
+            return { ...d, linkedDocIds: [...d.linkedDocIds, docAId] };
+          }
+          return d;
+        })
+      );
+      pushToast({ title: '已建立 Wiki ↔ Template 双向符号链接', tone: 'success' });
+    },
+    [pushToast]
+  );
+
+  const verifyMountWithDeployedVlm = useCallback(
+    async (docId: string, assetId: string) => {
+      const doc = docs.find((d) => d.id === docId);
+      const asset = assets.find((a) => a.id === assetId);
+      const vlmModel = models.find((m) => m.id === ragModelBindings.vlmModelId);
+      const ragConfig = pipelines.find((p) => p.id === 'rag') ?? INITIAL_PIPELINES[1];
+
+      if (!doc || !asset) {
+        return {
+          ok: false,
+          vlmScore: 0,
+          verdict: '未找到目标文档或图片资产。',
+          recommendedMountType: 'canonical' as MountType,
+        };
+      }
+
+      const result = await runVlmMountVerify(doc, asset, vlmModel, ragConfig);
+
+      if (result.ok) {
+        setMounts((prev) => {
+          const existing = prev.find(
+            (m) => m.targetDocId === docId && m.assetId === assetId
+          );
+          if (existing) {
+            return prev.map((m) =>
+              m.id === existing.id
+                ? {
+                    ...m,
+                    alignmentSignals: {
+                      ...m.alignmentSignals,
+                      l3VlmScore: result.vlmScore,
+                    },
+                    vlmVerdict: result.verdict,
+                  }
+                : m
+            );
+          }
+          const { signals } = runLocalAlignmentBreakdown(doc, asset);
+          return [
+            {
+              id: `mnt_${Date.now().toString(36)}`,
+              assetId,
+              targetDocId: docId,
+              namespace: doc.namespace,
+              mountPath: doc.mountPath,
+              mountType: result.recommendedMountType,
+              role: doc.namespace === 'wiki' ? 'standard_ref' : 'positive_case',
+              confirmState: 'proposed',
+              confidence: result.vlmScore,
+              alignmentSignals: { ...signals, l3VlmScore: result.vlmScore },
+              vlmVerdict: result.verdict,
+            },
+            ...prev,
+          ];
+        });
+      }
+
+      pushToast({
+        title: result.ok ? `${vlmModel?.name} 核验完成` : 'VLM 核验不可用',
+        description: result.verdict,
+        tone: result.ok ? 'success' : 'warning',
+      });
+      return result;
+    },
+    [assets, docs, models, pipelines, pushToast, ragModelBindings.vlmModelId]
+  );
+
+  const summarizeDocWithModel = useCallback(
+    async (docId: string): Promise<DocIntelligenceSummaryResult> => {
+      const doc = docs.find((d) => d.id === docId);
+      const model = models.find((m) => m.id === ragModelBindings.vlmModelId);
+      const ragConfig = pipelines.find((p) => p.id === 'rag') ?? INITIAL_PIPELINES[1];
+      if (!doc) {
+        return {
+          ok: false,
+          modelName: model?.name ?? '未知',
+          closedWorldMode: true,
+          tldr: '未找到目标文档',
+          keyVisualPoints: [],
+          suggestedAliases: [],
+          consistencyNote: '',
+        };
+      }
+      const linkedDocs = doc.linkedDocIds
+        .map((id) => docs.find((d) => d.id === id))
+        .filter((d): d is RagDoc => Boolean(d));
+      const directAssets = mounts
+        .filter((m) => m.targetDocId === doc.id)
+        .map((m) => assets.find((a) => a.id === m.assetId))
+        .filter((a): a is ImageAsset => Boolean(a));
+      const inheritedAssets =
+        doc.namespace === 'template'
+          ? mounts
+              .filter(
+                (m) =>
+                  doc.linkedDocIds.includes(m.targetDocId) &&
+                  m.confirmState === 'confirmed'
+              )
+              .map((m) => assets.find((a) => a.id === m.assetId))
+              .filter((a): a is ImageAsset => Boolean(a))
+          : [];
+      const mountedAssets = Array.from(
+        new Map([...directAssets, ...inheritedAssets].map((a) => [a.id, a])).values()
+      );
+
+      const res = await runDocIntelligenceSummary({
+        doc,
+        linkedDocs,
+        mountedAssets,
+        model,
+        ragConfig,
+      });
+      pushToast({
+        title: res.ok ? `${res.modelName} 上下文总结完成` : '模型总结不可用',
+        description: res.ok ? '已基于封闭世界 RAG 上下文生成摘要与一致性检查。' : res.tldr,
+        tone: res.ok ? 'success' : 'warning',
+      });
+      return res;
+    },
+    [assets, docs, models, mounts, pipelines, pushToast, ragModelBindings.vlmModelId]
+  );
+
+  // Legacy wrappers mapped onto filesystem mount protocol
+  const bindAssetToDoc = useCallback(
+    async (docId: string, assetId: string, makePrimary = false) => {
+      const targetDoc = docs.find((d) => d.id === docId);
+      const mType: MountType =
+        targetDoc?.namespace === 'template' ? 'case_attachment' : 'canonical';
+      const role: MountRole =
+        targetDoc?.namespace === 'template'
+          ? 'positive_case'
+          : makePrimary
+            ? 'standard_ref'
+            : 'variant_ref';
+      await mountAssetToDoc(assetId, docId, mType, role, 'confirmed');
+    },
+    [docs, mountAssetToDoc]
+  );
+
+  const unbindAssetFromDoc = useCallback(
+    async (docId: string, assetId: string) => {
+      const m = mounts.find((x) => x.targetDocId === docId && x.assetId === assetId);
+      if (m) await unmountAsset(m.id);
+    },
+    [mounts, unmountAsset]
   );
 
   const setDocPrimaryAsset = useCallback(
     async (docId: string, assetId: string) => {
-      const targetDoc = docs.find((d) => d.id === docId);
-      if (!targetDoc) return;
       setDocs((prev) =>
         prev.map((d) =>
-          d.id === docId
-            ? { ...d, primaryAssetId: assetId, updatedAt: nowDateTimeStr() }
-            : d
+          d.id === docId ? { ...d, primaryAssetId: assetId, updatedAt: nowDateTimeStr() } : d
         )
       );
-      const ragConfig = pipelines.find((p) => p.id === 'rag') ?? INITIAL_PIPELINES[1];
-      await syncBindAssetToDoc(ragConfig, docId, targetDoc.boundAssetIds, assetId);
-      pushToast({
-        title: '已设为主参考图',
-        tone: 'success',
-      });
+      pushToast({ title: '已设为主参考图', tone: 'success' });
     },
-    [docs, pipelines, pushToast]
+    [pushToast]
   );
 
   const createDocFromImages = useCallback(
     async (payload: CreateDocPayload): Promise<RagDoc> => {
       const cleanId =
         payload.id.trim() ||
-        `kb_custom_${Date.now().toString(36)}`;
+        `${payload.namespace === 'wiki' ? 'kb' : 'tpl'}_custom_${Date.now().toString(36)}`;
+      const prefix = payload.namespace === 'wiki' ? '/wiki' : '/templates';
+      const mountPath = `${prefix}/${payload.domain}/${cleanId}`;
+      const blockName =
+        payload.namespace === 'wiki'
+          ? `${payload.domain}百科`
+          : '行业专项审核模板';
+
+      const body =
+        payload.bodyMarkdown?.trim() ||
+        `### ${payload.namespace === 'wiki' ? '实体视觉档案' : '审核 Prompt 模板'}\n${payload.summary}\n\n- 主挂载路径：\`${mountPath}\``;
+
       const newDoc: RagDoc = {
         id: cleanId,
+        namespace: payload.namespace,
+        mountPath,
+        blockName,
         title: payload.title.trim(),
         domain: payload.domain,
         priority: payload.priority,
+        reviewState: 'unreviewed',
         summary: payload.summary.trim(),
+        bodyMarkdown: body,
+        chunks: [
+          {
+            id: `chk_${cleanId}_1`,
+            heading: payload.namespace === 'wiki' ? '视觉识别特征' : '核心审核规则',
+            content: payload.summary.trim() || payload.title.trim(),
+            tokens: 42,
+          },
+        ],
         rules: payload.rules.filter(Boolean),
         aliases: payload.aliases.filter(Boolean),
+        linkedDocIds: [],
         primaryAssetId: payload.primaryAssetId ?? payload.assetIds[0] ?? null,
         boundAssetIds: payload.assetIds,
         candidateAssetIds: [],
@@ -569,7 +902,28 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       };
 
       setDocs((prev) => [newDoc, ...prev]);
+
       if (payload.assetIds.length > 0) {
+        const newMounts: AssetMount[] = payload.assetIds.map((aid, idx) => ({
+          id: `mnt_${Date.now().toString(36)}_${idx}`,
+          assetId: aid,
+          targetDocId: newDoc.id,
+          namespace: newDoc.namespace,
+          mountPath,
+          mountType: newDoc.namespace === 'wiki' ? 'canonical' : 'case_attachment',
+          role:
+            newDoc.namespace === 'wiki'
+              ? idx === 0
+                ? 'standard_ref'
+                : 'variant_ref'
+              : 'positive_case',
+          confirmState: 'confirmed',
+          confidence: 0.96,
+          alignmentSignals: { l0Anchor: 0.95, l1Lexical: 0.96, l2LocalVisual: 0.95 },
+          confirmedAt: nowDateTimeStr(),
+        }));
+        setMounts((prev) => [...newMounts, ...prev]);
+
         setAssets((prev) =>
           prev.map((a) =>
             payload.assetIds.includes(a.id)
@@ -588,16 +942,20 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const ragConfig = pipelines.find((p) => p.id === 'rag') ?? INITIAL_PIPELINES[1];
       const sync = await syncCreateDocFromImage(ragConfig, newDoc);
 
+      setRagNamespace(newDoc.namespace);
       setSelectedDocId(newDoc.id);
+      setRagSubTab('review');
+      setActiveTab('rag-studio');
+
       appendEvent({
         pipeline: 'rag',
-        title: `从图片新建 Doc：${newDoc.title}`,
-        detail: `实体 ${newDoc.id} 已建档并绑定 ${newDoc.boundAssetIds.length} 张资产图。${sync.note}`,
+        title: `从图片新建 ${newDoc.namespace === 'wiki' ? 'Wiki' : 'Template'}：${newDoc.title}`,
+        detail: `${mountPath} · 已挂载 ${newDoc.boundAssetIds.length} 张资产图。${sync.note}`,
         tone: 'success',
       });
       pushToast({
-        title: `已根据图片创建新 Doc「${newDoc.title}」`,
-        description: `${newDoc.id} · ${sync.note}`,
+        title: `已创建新 ${newDoc.namespace === 'wiki' ? 'Wiki Doc' : '审核模板'}「${newDoc.title}」`,
+        description: `${mountPath}`,
         tone: 'success',
       });
       return newDoc;
@@ -726,11 +1084,19 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       appendEvent({
         pipeline: 'model',
         title: `模型 ${target?.name ?? modelId} 状态变更为 ${status}`,
-        detail: '模型集群运行信号灯已随节点健康度同步刷新。',
+        detail: 'RAG 检索/VLM 核验绑定状态已随节点健康度同步刷新。',
         tone: status === 'running' ? 'success' : status === 'offline' ? 'danger' : 'warning',
       });
     },
     [appendEvent, models]
+  );
+
+  const updateRagModelBindings = useCallback(
+    (patch: Partial<RagModelBindings>) => {
+      setRagModelBindings((prev) => ({ ...prev, ...patch }));
+      pushToast({ title: '已更新 RAG 链路模型绑定', tone: 'info' });
+    },
+    [pushToast]
   );
 
   const resetWorkspaceData = useCallback(() => {
@@ -738,14 +1104,17 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setPipelines(INITIAL_PIPELINES);
     setAssets(INITIAL_ASSETS);
     setDocs(INITIAL_DOCS);
+    setMounts(INITIAL_MOUNTS);
     setSamples(INITIAL_AUDIT_SAMPLES);
     setModels(INITIAL_MODELS);
+    setRagModelBindings(INITIAL_RAG_MODEL_BINDINGS);
     setEvents(INITIAL_EVENTS);
     setSelectedDocId(INITIAL_DOCS[3].id);
     setSelectedSampleId(INITIAL_AUDIT_SAMPLES[0].id);
+    setSelectedAssetId(null);
     pushToast({
       title: '已重置为初始演示数据',
-      description: '本地缓存的修改已清空。',
+      description: '双空间 Doc、文件系统挂载表与模型绑定已恢复默认。',
       tone: 'info',
     });
   }, [pushToast]);
@@ -753,11 +1122,21 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const value: LagrangeContextValue = {
     activeTab,
     setActiveTab,
+    ragSubTab,
+    setRagSubTab,
+    ragNamespace,
+    setRagNamespace,
+    assetsAuditTab,
+    setAssetsAuditTab,
+    infraTab,
+    setInfraTab,
     pipelines,
     assets,
     docs,
+    mounts,
     samples,
     models,
+    ragModelBindings,
     events,
     throughput,
     toasts,
@@ -769,9 +1148,9 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setSelectedSampleId,
     selectedAssetId,
     setSelectedAssetId,
+    openDocInStudio,
     inspectAssetInHub,
     inspectSampleInAudit,
-    inspectDocInRag,
     createDocModalOpen,
     createDocPresetAssetIds,
     openCreateDocModal,
@@ -783,13 +1162,21 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     isPingingAll,
     uploadImageAsset,
     updateAssetUsage,
+    mountAssetToDoc,
+    confirmAssetMount,
+    unmountAsset,
+    markDocReviewState,
+    linkDocsBidirectional,
+    verifyMountWithDeployedVlm,
+    summarizeDocWithModel,
+    createDocFromImages,
     bindAssetToDoc,
     unbindAssetFromDoc,
     setDocPrimaryAsset,
-    createDocFromImages,
     submitAuditVerdict,
     pingModel,
     setModelStatus,
+    updateRagModelBindings,
     resetWorkspaceData,
   };
 

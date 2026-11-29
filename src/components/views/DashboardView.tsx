@@ -34,12 +34,16 @@ export const DashboardView: React.FC = () => {
     pipelines,
     assets,
     docs,
+    mounts,
     samples,
     models,
     events,
     throughput,
     setActiveTab,
-    inspectDocInRag,
+    setAssetsAuditTab,
+    setInfraTab,
+    setRagSubTab,
+    openDocInStudio,
     inspectSampleInAudit,
     pingModel,
   } = useLagrange();
@@ -50,9 +54,11 @@ export const DashboardView: React.FC = () => {
   const genOnlyAssets = assets.filter((a) => a.usage === 'imggen').length;
   const ragOnlyAssets = assets.filter((a) => a.usage === 'rag').length;
 
-  const matchedDocs = docs.filter((d) => d.matchStatus === 'matched').length;
-  const pendingDocList = docs.filter((d) => d.matchStatus !== 'matched');
-  const docCoverage = docs.length ? Math.round((matchedDocs / docs.length) * 100) : 0;
+  const wikiDocs = docs.filter((d) => d.namespace === 'wiki');
+  const tplDocs = docs.filter((d) => d.namespace === 'template');
+  const confirmedMounts = mounts.filter((m) => m.confirmState === 'confirmed').length;
+  const proposedMounts = mounts.filter((m) => m.confirmState !== 'confirmed').length;
+  const pendingDocList = docs.filter((d) => d.matchStatus !== 'matched' || d.reviewState !== 'approved');
 
   const approvedSamples = samples.filter((s) => s.status === 'approved').length;
   const pendingSampleList = samples.filter((s) => s.status === 'pending');
@@ -67,7 +73,6 @@ export const DashboardView: React.FC = () => {
   const totalVramUsed = models.reduce((acc, m) => acc + m.vramUsedGb, 0);
   const totalVramCap = models.reduce((acc, m) => acc + m.vramTotalGb, 0);
 
-  // Smooth SVG cubic bezier chart
   const maxVal = Math.max(...throughput.map((t) => t.genCount), 700);
   const chartW = 560;
   const chartH = 176;
@@ -98,7 +103,7 @@ export const DashboardView: React.FC = () => {
       transition={{ duration: 0.28 }}
       className="flex flex-col gap-5"
     >
-      {/* Hero Header — Clean Typography + Real-time Status Pill */}
+      {/* Hero Header */}
       <div className="flex flex-wrap items-end justify-between gap-4 px-1">
         <div>
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full glass-pill text-[11px] font-medium text-[#5F5C55] mb-2">
@@ -109,7 +114,7 @@ export const DashboardView: React.FC = () => {
             管线协同运行大盘
           </h1>
           <p className="text-sm text-[#5F5C55] mt-1">
-            统一调度图片资产库、RAG 图文实体匹配、生图产出审计与后端模型服务状态
+            Wiki / Template 双空间隔离审阅、类文件系统图片挂载与已部署大模型实时联动
           </p>
         </div>
 
@@ -128,9 +133,16 @@ export const DashboardView: React.FC = () => {
 
       {/* KPI Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <GlassCard interactive sheen onClick={() => setActiveTab('assets')}>
+        <GlassCard
+          interactive
+          sheen
+          onClick={() => {
+            setAssetsAuditTab('assets');
+            setActiveTab('assets-audit');
+          }}
+        >
           <div className="flex items-center justify-between text-xs text-[#5F5C55]">
-            <span>图片资产统一池</span>
+            <span>图片 Inode 与挂载点</span>
             <span className="p-1.5 rounded-xl bg-[#D97757]/12 text-[#D97757]">
               <ImageIcon className="w-4 h-4" />
             </span>
@@ -140,7 +152,9 @@ export const DashboardView: React.FC = () => {
               value={assets.length}
               className="font-serif text-3xl font-semibold text-[#1C1B18]"
             />
-            <span className="text-xs text-[#8C887F]">张高保真图元</span>
+            <span className="text-xs text-[#8C887F]">
+              Inodes · {confirmedMounts} 已确认挂载
+            </span>
           </div>
           <div className="mt-3 flex flex-wrap gap-1.5 text-[11px]">
             <span className="px-2 py-0.5 rounded-full bg-[#1C1B18]/6 text-[#5F5C55]">
@@ -155,39 +169,44 @@ export const DashboardView: React.FC = () => {
           </div>
         </GlassCard>
 
-        <GlassCard interactive sheen onClick={() => setActiveTab('rag-match')}>
+        <GlassCard
+          interactive
+          sheen
+          onClick={() => {
+            setRagSubTab('review');
+            setActiveTab('rag-studio');
+          }}
+        >
           <div className="flex items-center justify-between text-xs text-[#5F5C55]">
-            <span>RAG Doc 配图覆盖率</span>
+            <span>RAG 双空间分布</span>
             <span className="p-1.5 rounded-xl bg-[#2F855A]/12 text-[#2F855A]">
               <FileSearch className="w-4 h-4" />
             </span>
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <AnimatedNumber
-              value={docCoverage}
-              suffix="%"
+              value={wikiDocs.length}
               className="font-serif text-3xl font-semibold text-[#1C1B18]"
             />
             <span className="text-xs text-[#8C887F]">
-              ({matchedDocs}/{docs.length} Docs)
+              Wiki · {tplDocs.length} Template
             </span>
           </div>
-          <div className="mt-3">
-            <div className="h-1.5 rounded-full bg-[#1C1B18]/8 overflow-hidden">
-              <div
-                className="h-full rounded-full bg-[#2F855A] transition-all duration-500"
-                style={{ width: `${docCoverage}%` }}
-              />
-            </div>
-            <div className="text-[11px] text-[#5F5C55] mt-1.5">
-              {pendingDocList.length > 0
-                ? `仍有 ${pendingDocList.length} 个 Doc 待确认或绑定图片`
-                : '全部 Doc 已完成标准图绑定'}
-            </div>
+          <div className="mt-3 text-[11px] text-[#5F5C55]">
+            {proposedMounts > 0
+              ? `${proposedMounts} 个对齐挂载待人工确认`
+              : '全部对齐挂载点已确认完成'}
           </div>
         </GlassCard>
 
-        <GlassCard interactive sheen onClick={() => setActiveTab('gen-audit')}>
+        <GlassCard
+          interactive
+          sheen
+          onClick={() => {
+            setAssetsAuditTab('audit');
+            setActiveTab('assets-audit');
+          }}
+        >
           <div className="flex items-center justify-between text-xs text-[#5F5C55]">
             <span>生图产出审计通过率</span>
             <span className="p-1.5 rounded-xl bg-[#C07A28]/12 text-[#C07A28]">
@@ -212,7 +231,14 @@ export const DashboardView: React.FC = () => {
           </div>
         </GlassCard>
 
-        <GlassCard interactive sheen onClick={() => setActiveTab('models')}>
+        <GlassCard
+          interactive
+          sheen
+          onClick={() => {
+            setInfraTab('models');
+            setActiveTab('infra');
+          }}
+        >
           <div className="flex items-center justify-between text-xs text-[#5F5C55]">
             <span>模型服务实时健康度</span>
             <span className="p-1.5 rounded-xl bg-[#1C1B18]/8 text-[#1C1B18]">
@@ -246,7 +272,7 @@ export const DashboardView: React.FC = () => {
       {/* Topology Canvas */}
       <PipelineTopology />
 
-      {/* Bottom Split: Smooth Chart + Events | Live Models + Priority Tasks */}
+      {/* Bottom Split */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         <div className="xl:col-span-7 flex flex-col gap-5">
           <GlassCard padding="lg">
@@ -256,7 +282,7 @@ export const DashboardView: React.FC = () => {
                   今日管线吞吐趋势
                 </h3>
                 <p className="text-xs text-[#5F5C55]">
-                  生图渲染、人工审计与 RAG 图文匹配每两小时处理量
+                  生图渲染、人工审计与 RAG 图文挂载每两小时处理量
                 </p>
               </div>
               <div className="flex items-center gap-3 text-[11px] text-[#5F5C55]">
@@ -267,7 +293,7 @@ export const DashboardView: React.FC = () => {
                   <span className="w-2.5 h-1 rounded-full bg-[#2F855A]" /> 审计完成
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-1 rounded-full bg-[#7A6B5D]" /> RAG 匹配
+                  <span className="w-2.5 h-1 rounded-full bg-[#7A6B5D]" /> 图文挂载
                 </span>
               </div>
             </div>
@@ -391,7 +417,7 @@ export const DashboardView: React.FC = () => {
                     审计：{throughput[hoveredIdx].auditCount}
                   </div>
                   <div className="text-[#5F5C55]">
-                    匹配：{throughput[hoveredIdx].matchCount}
+                    挂载：{throughput[hoveredIdx].matchCount}
                   </div>
                 </div>
               )}
@@ -446,7 +472,7 @@ export const DashboardView: React.FC = () => {
           </GlassCard>
         </div>
 
-        {/* Right 5 cols: Model Runtime Quick Panel + Action Required Priority Queue */}
+        {/* Right 5 cols: Model Runtime + Priority Queue */}
         <div className="xl:col-span-5 flex flex-col gap-5">
           <GlassCard padding="lg">
             <div className="flex items-center justify-between mb-3">
@@ -455,12 +481,15 @@ export const DashboardView: React.FC = () => {
                   模型运行状态速览
                 </h3>
                 <p className="text-xs text-[#5F5C55]">
-                  一键心跳探活，异常节点将同步点亮大盘警告灯
+                  一键心跳探活，并直接供给 RAG 检索与 VLM 对齐核验
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setActiveTab('models')}
+                onClick={() => {
+                  setInfraTab('models');
+                  setActiveTab('infra');
+                }}
                 className="text-xs font-medium text-[#D97757] hover:underline"
               >
                 全部监控
@@ -520,7 +549,7 @@ export const DashboardView: React.FC = () => {
 
             {pendingDocList.length === 0 && pendingSampleList.length === 0 ? (
               <div className="p-4 rounded-2xl bg-white/60 text-xs text-[#246A47] text-center">
-                当前所有 RAG Doc 配图与生图审计均已完成！
+                当前所有文档审阅、挂载确认与生图审计均已完成！
               </div>
             ) : (
               <div className="flex flex-col gap-2">
@@ -528,21 +557,25 @@ export const DashboardView: React.FC = () => {
                   <button
                     key={doc.id}
                     type="button"
-                    onClick={() => inspectDocInRag(doc.id)}
+                    onClick={() => openDocInStudio(doc.id)}
                     className="p-2.5 rounded-2xl bg-white/68 hover:bg-white border border-white text-left flex items-center justify-between gap-2 transition-all group"
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="px-1.5 py-0.5 rounded-md bg-[#2F855A]/12 text-[#246A47] text-[10px] font-medium shrink-0">
-                          RAG 配图
-                        </span>
-                        <span className="text-xs font-medium text-[#1C1B18] truncate">
-                          {doc.title}
-                        </span>
-                      </div>
+                    <div className="min-w-0 flex items-center gap-1.5">
+                      <span
+                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-medium shrink-0 ${
+                          doc.namespace === 'wiki'
+                            ? 'bg-[#2F855A]/12 text-[#246A47]'
+                            : 'bg-[#D97757]/14 text-[#B85B3B]'
+                        }`}
+                      >
+                        {doc.namespace === 'wiki' ? 'Wiki 挂载' : 'Template 审阅'}
+                      </span>
+                      <span className="text-xs font-medium text-[#1C1B18] truncate">
+                        {doc.title}
+                      </span>
                     </div>
                     <span className="text-[11px] font-medium text-[#D97757] group-hover:translate-x-0.5 transition-transform shrink-0 flex items-center gap-0.5">
-                      去匹配 <ArrowUpRight className="w-3 h-3" />
+                      去处理 <ArrowUpRight className="w-3 h-3" />
                     </span>
                   </button>
                 ))}
@@ -554,18 +587,16 @@ export const DashboardView: React.FC = () => {
                     onClick={() => inspectSampleInAudit(sample.id)}
                     className="p-2.5 rounded-2xl bg-white/68 hover:bg-white border border-white text-left flex items-center justify-between gap-2 transition-all group"
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="px-1.5 py-0.5 rounded-md bg-[#C07A28]/14 text-[#9C611B] text-[10px] font-medium shrink-0">
-                          生图审计
-                        </span>
-                        <span className="text-xs font-mono font-medium text-[#1C1B18] truncate">
-                          {sample.id}
-                        </span>
-                        <span className="text-[11px] text-[#8C887F] truncate">
-                          Align {sample.metrics.bboxAlign}%
-                        </span>
-                      </div>
+                    <div className="min-w-0 flex items-center gap-1.5">
+                      <span className="px-1.5 py-0.5 rounded-md bg-[#C07A28]/14 text-[#9C611B] text-[10px] font-medium shrink-0">
+                        生图审计
+                      </span>
+                      <span className="text-xs font-mono font-medium text-[#1C1B18] truncate">
+                        {sample.id}
+                      </span>
+                      <span className="text-[11px] text-[#8C887F] truncate">
+                        Align {sample.metrics.bboxAlign}%
+                      </span>
                     </div>
                     <span className="text-[11px] font-medium text-[#D97757] group-hover:translate-x-0.5 transition-transform shrink-0 flex items-center gap-0.5">
                       去审计 <ArrowUpRight className="w-3 h-3" />

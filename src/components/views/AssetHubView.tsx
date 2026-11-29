@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   FilePlus2,
   Grid2x2,
+  HardDrive,
   List,
   Search,
   Sparkles,
@@ -24,6 +25,7 @@ export const AssetHubView: React.FC = () => {
   const {
     assets,
     docs,
+    mounts,
     samples,
     pipelines,
     selectedAssetId,
@@ -31,7 +33,7 @@ export const AssetHubView: React.FC = () => {
     uploadImageAsset,
     updateAssetUsage,
     openCreateDocModal,
-    inspectDocInRag,
+    openDocInStudio,
     inspectSampleInAudit,
   } = useLagrange();
 
@@ -50,7 +52,8 @@ export const AssetHubView: React.FC = () => {
   const filteredAssets = useMemo(() => {
     const q = query.trim().toLowerCase();
     return assets.filter((a) => {
-      if (usageFilter === 'unbound' && a.boundDocIds.length > 0) return false;
+      const assetMountCount = mounts.filter((m) => m.assetId === a.id).length;
+      if (usageFilter === 'unbound' && assetMountCount > 0) return false;
       if (
         usageFilter !== 'all' &&
         usageFilter !== 'unbound' &&
@@ -67,7 +70,7 @@ export const AssetHubView: React.FC = () => {
         a.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [assets, query, usageFilter]);
+  }, [assets, mounts, query, usageFilter]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -103,6 +106,11 @@ export const AssetHubView: React.FC = () => {
     e.target.value = '';
   };
 
+  const inspectAssetMounts = useMemo(() => {
+    if (!inspectAsset) return [];
+    return mounts.filter((m) => m.assetId === inspectAsset.id);
+  }, [inspectAsset, mounts]);
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 10 }}
@@ -123,14 +131,14 @@ export const AssetHubView: React.FC = () => {
               }`}
             />
             <span className="text-xs font-mono text-[#8C887F]">
-              {assets.length} Assets Indexed
+              {assets.length} Inodes · {mounts.length} Mounts
             </span>
           </div>
           <h1 className="font-serif text-3xl font-semibold text-[#1C1B18]">
-            统一图片资产管理中心
+            统一图片 Inode 与挂载资产池
           </h1>
           <p className="text-sm text-[#5F5C55] mt-1">
-            汇集生图管线素材与 RAG 管线参考图；点击任意资产卡片查看溯源详情或一键创建新 Doc
+            每张图片作为唯一物理 Inode 存储，可通过文件系统挂载表精准落位于 /wiki 或 /templates
           </p>
         </div>
 
@@ -172,7 +180,7 @@ export const AssetHubView: React.FC = () => {
             },
             {
               id: 'unbound',
-              label: `未绑定 Doc (${assets.filter((a) => a.boundDocIds.length === 0).length})`,
+              label: `未挂载 (${assets.filter((a) => !mounts.some((m) => m.assetId === a.id)).length})`,
             },
           ].map((tab) => (
             <button
@@ -234,6 +242,8 @@ export const AssetHubView: React.FC = () => {
               {filteredAssets.map((asset) => {
                 const usageInfo = USAGE_LABELS[asset.usage];
                 const isSelected = inspectAsset?.id === asset.id;
+                const assetMounts = mounts.filter((m) => m.assetId === asset.id);
+                const primaryMount = assetMounts[0];
                 return (
                   <GlassCard
                     key={asset.id}
@@ -269,9 +279,10 @@ export const AssetHubView: React.FC = () => {
                           {asset.id}
                         </span>
                       </div>
-                      <div className="text-[11px] text-[#5F5C55] mt-0.5 truncate">
-                        {asset.category} · 关联 Doc {asset.boundDocIds.length} · 生图引用{' '}
-                        {asset.genReferenceCount}
+                      <div className="text-[11px] font-mono text-[#5F5C55] mt-0.5 truncate">
+                        {primaryMount
+                          ? `${primaryMount.mountType}: ${primaryMount.mountPath}`
+                          : `未挂载 · 生图引用 ${asset.genReferenceCount}`}
                       </div>
                     </div>
 
@@ -285,7 +296,7 @@ export const AssetHubView: React.FC = () => {
                         className="w-full py-1.5 px-2.5 rounded-xl bg-[#D97757]/12 hover:bg-[#D97757] text-[#C66343] hover:text-white text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors"
                       >
                         <FilePlus2 className="w-3.5 h-3.5" />
-                        以此图新建 Doc
+                        以此图新建并挂载 Doc
                       </button>
                     </div>
                   </GlassCard>
@@ -296,6 +307,7 @@ export const AssetHubView: React.FC = () => {
             <GlassCard padding="sm" className="divide-y divide-[#1C1B18]/6">
               {filteredAssets.map((asset) => {
                 const usageInfo = USAGE_LABELS[asset.usage];
+                const assetMounts = mounts.filter((m) => m.assetId === asset.id);
                 return (
                   <div
                     key={asset.id}
@@ -313,7 +325,7 @@ export const AssetHubView: React.FC = () => {
                           {asset.nameZh}
                         </div>
                         <div className="text-[11px] font-mono text-[#8C887F]">
-                          {asset.id} · sha256:{asset.sha256.slice(0, 12)}
+                          {asset.id} · 挂载 {assetMounts.length} · sha256:{asset.sha256.slice(0, 10)}
                         </div>
                       </div>
                     </div>
@@ -392,7 +404,7 @@ export const AssetHubView: React.FC = () => {
                     </span>
                   </div>
                   <div>
-                    <span className="text-[#8C887F] block">SHA-256 指纹</span>
+                    <span className="text-[#8C887F] block">Inode SHA-256 指纹</span>
                     <span className="font-mono text-[10px] text-[#5F5C55] break-all">
                       {inspectAsset.sha256}
                     </span>
@@ -426,30 +438,36 @@ export const AssetHubView: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Linked Docs */}
+                {/* Filesystem Mount Points */}
                 <div>
-                  <div className="text-xs font-medium text-[#1C1B18] mb-1.5">
-                    已关联的 RAG Docs ({inspectAsset.boundDocIds.length})
+                  <div className="text-xs font-medium text-[#1C1B18] mb-1.5 flex items-center gap-1.5">
+                    <HardDrive className="w-3.5 h-3.5 text-[#2F855A]" />
+                    文件系统挂载点 ({inspectAssetMounts.length})
                   </div>
-                  {inspectAsset.boundDocIds.length === 0 ? (
-                    <div className="text-[11px] text-[#8C887F]">暂无关联 RAG Doc</div>
+                  {inspectAssetMounts.length === 0 ? (
+                    <div className="text-[11px] text-[#8C887F]">尚未挂载至任何 /wiki 或 /templates 路径</div>
                   ) : (
                     <div className="flex flex-col gap-1.5">
-                      {inspectAsset.boundDocIds.map((dId) => {
-                        const doc = docs.find((d) => d.id === dId);
+                      {inspectAssetMounts.map((m) => {
+                        const doc = docs.find((d) => d.id === m.targetDocId);
                         return (
                           <button
-                            key={dId}
+                            key={m.id}
                             type="button"
-                            onClick={() => inspectDocInRag(dId)}
-                            className="p-2 rounded-xl bg-white/70 hover:bg-white text-left text-xs border border-white flex items-center justify-between"
+                            onClick={() => openDocInStudio(m.targetDocId)}
+                            className="p-2.5 rounded-xl bg-white/75 hover:bg-white text-left text-xs border border-white space-y-1 transition-colors"
                           >
-                            <span className="truncate font-medium text-[#1C1B18]">
-                              {doc?.title ?? dId}
-                            </span>
-                            <span className="text-[10px] font-mono text-[#D97757]">
-                              跳转
-                            </span>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-medium text-[#1C1B18]">
+                                {doc?.title ?? m.targetDocId}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-[#2F855A]/12 text-[#246A47] text-[9.5px] font-mono shrink-0">
+                                {m.mountType}
+                              </span>
+                            </div>
+                            <div className="text-[10px] font-mono text-[#8C887F] truncate">
+                              {m.mountPath}
+                            </div>
                           </button>
                         );
                       })}

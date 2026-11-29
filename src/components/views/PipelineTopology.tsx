@@ -79,7 +79,18 @@ const FlowLine: React.FC<FlowLineProps> = ({
 };
 
 export const PipelineTopology: React.FC = () => {
-  const { pipelines, assets, docs, samples, models, setActiveTab } = useLagrange();
+  const {
+    pipelines,
+    assets,
+    docs,
+    mounts,
+    samples,
+    models,
+    setActiveTab,
+    setAssetsAuditTab,
+    setInfraTab,
+    setRagSubTab,
+  } = useLagrange();
 
   const byId = (id: PipelineId) => pipelines.find((p) => p.id === id)!;
   const assetPipe = byId('asset');
@@ -87,7 +98,9 @@ export const PipelineTopology: React.FC = () => {
   const genPipe = byId('imggen');
   const modelPipe = byId('model');
 
-  const ragMatched = docs.filter((d) => d.matchStatus === 'matched').length;
+  const wikiCount = docs.filter((d) => d.namespace === 'wiki').length;
+  const tplCount = docs.filter((d) => d.namespace === 'template').length;
+  const confirmedMounts = mounts.filter((m) => m.confirmState === 'confirmed').length;
   const genApproved = samples.filter((s) => s.status === 'approved').length;
   const runningModels = models.filter((m) => m.status === 'running').length;
 
@@ -97,6 +110,14 @@ export const PipelineTopology: React.FC = () => {
       return 'degraded';
     }
     return 'connected';
+  };
+
+  const navigateTo = (id: PipelineId, targetTab: NavTab) => {
+    if (id === 'asset') setAssetsAuditTab('assets');
+    if (id === 'imggen') setAssetsAuditTab('audit');
+    if (id === 'model') setInfraTab('models');
+    if (id === 'rag') setRagSubTab('review');
+    setActiveTab(targetTab);
   };
 
   const renderNode = (
@@ -113,7 +134,7 @@ export const PipelineTopology: React.FC = () => {
         type="button"
         whileHover={{ y: -3 }}
         whileTap={{ scale: 0.99 }}
-        onClick={() => setActiveTab(targetTab)}
+        onClick={() => navigateTo(id, targetTab)}
         className="glass-card glass-sheen rounded-2xl p-4 text-left w-full border border-white/85 hover:border-[#D97757]/45 transition-all group"
       >
         <div className="flex items-start justify-between gap-2">
@@ -158,14 +179,14 @@ export const PipelineTopology: React.FC = () => {
         <div>
           <div className="flex items-center gap-2">
             <h2 className="font-serif text-lg md:text-xl font-semibold text-[#1C1B18]">
-              Lagrange 管线实时拓扑与资产流向
+              Lagrange 管线实时拓扑与挂载流向
             </h2>
             <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-[#D97757]/12 text-[#C66343]">
-              LIVE TOPOLOGY
+              INODE + MOUNT
             </span>
           </div>
           <p className="text-xs text-[#5F5C55] mt-0.5">
-            生图素材与 RAG 图元统一沉淀于中心资产池；流光速率与颜色随信号灯实时联动
+            图片 Inode 通过挂载点供给 RAG 双空间 (/wiki & /templates) 与生图管线，RAG 检索与灰区对齐直连部署大模型
           </p>
         </div>
         <div className="flex items-center gap-3 text-[11px] text-[#5F5C55]">
@@ -197,45 +218,38 @@ export const PipelineTopology: React.FC = () => {
               </feMerge>
             </filter>
           </defs>
-          {/* Asset Hub (Center Top) -> RAG (Left) */}
           <FlowLine
             d="M 325 66 C 255 66, 240 88, 185 118"
             status={combineStatus(assetPipe.status, ragPipe.status)}
             durationSec={2.4}
           />
-          {/* RAG -> Asset Hub */}
           <FlowLine
             d="M 185 144 C 245 162, 275 128, 325 94"
             status={combineStatus(assetPipe.status, ragPipe.status)}
             durationSec={3.1}
             reverse
           />
-          {/* Asset Hub (Center Top) -> ImageGen (Right) */}
           <FlowLine
             d="M 575 66 C 645 66, 660 88, 715 118"
             status={combineStatus(assetPipe.status, genPipe.status)}
             durationSec={2.3}
           />
-          {/* ImageGen -> Asset Hub */}
           <FlowLine
             d="M 715 144 C 655 162, 625 128, 575 94"
             status={combineStatus(assetPipe.status, genPipe.status)}
             durationSec={3.0}
             reverse
           />
-          {/* RAG -> Model Cluster (Bottom Center) */}
           <FlowLine
             d="M 185 196 C 235 244, 305 250, 340 250"
             status={combineStatus(ragPipe.status, modelPipe.status)}
-            durationSec={2.9}
+            durationSec={2.7}
           />
-          {/* ImageGen -> Model Cluster (Bottom Center) */}
           <FlowLine
             d="M 715 196 C 665 244, 595 250, 560 250"
             status={combineStatus(genPipe.status, modelPipe.status)}
             durationSec={2.7}
           />
-          {/* Asset Hub -> Model Cluster */}
           <FlowLine
             d="M 450 132 L 450 206"
             status={combineStatus(assetPipe.status, modelPipe.status)}
@@ -243,57 +257,53 @@ export const PipelineTopology: React.FC = () => {
           />
         </svg>
 
-        {/* Subtle Relationship Capsule Labels (md+) */}
         <div className="hidden md:block pointer-events-none">
           <span className="absolute left-[24%] top-[24%] -translate-x-1/2 px-2 py-0.5 rounded-full bg-[#FFFDF8]/90 border border-[#1C1B18]/8 text-[10px] font-medium text-[#5F5C55] shadow-xs z-20">
-            图文绑定
+            canonical 挂载
           </span>
           <span className="absolute left-[76%] top-[24%] -translate-x-1/2 px-2 py-0.5 rounded-full bg-[#FFFDF8]/90 border border-[#1C1B18]/8 text-[10px] font-medium text-[#5F5C55] shadow-xs z-20">
             素材供给 · 产出审计
           </span>
           <span className="absolute left-1/2 top-[51%] -translate-x-1/2 -translate-y-1/2 px-2 py-0.5 rounded-full bg-[#FFFDF8]/90 border border-[#1C1B18]/8 text-[10px] font-medium text-[#5F5C55] shadow-xs z-20">
-            推理算力
+            向量 / VLM 核验
           </span>
         </div>
 
         <div className="relative z-10 grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
-          {/* Left: RAG Pipeline */}
           <div className="md:col-span-4 md:mt-10">
             {renderNode(
               'rag',
-              'rag-match',
+              'rag-studio',
               <FileSearch className="w-4.5 h-4.5 text-[#2F855A]" />,
-              `${ragMatched} / ${docs.length} Docs 已配图`,
-              '进入 RAG 资产匹配与建档',
+              `${wikiCount} Wiki · ${tplCount} Template`,
+              '进入双空间分块审阅与检索',
               'bg-[#2F855A]/12'
             )}
           </div>
 
-          {/* Center Column: Asset Hub (Top) + Model Cluster (Bottom) */}
           <div className="md:col-span-4 flex flex-col gap-10">
             {renderNode(
               'asset',
-              'assets',
+              'assets-audit',
               <ImageIcon className="w-4.5 h-4.5 text-[#D97757]" />,
-              `${assets.length} 张核心统一资产`,
-              '生图素材 & RAG 图元共享池',
+              `${assets.length} Inodes · ${confirmedMounts} 已挂载`,
+              '统一图片 Inode 与挂载点台账',
               'bg-[#D97757]/14'
             )}
             {renderNode(
               'model',
-              'models',
+              'infra',
               <Cpu className="w-4.5 h-4.5 text-[#5F5C55]" />,
               `${runningModels} / ${models.length} 模型运行中`,
-              'VLM 审计 · Embedding · 渲染',
+              'BGE-VL · Reranker · Qwen3.8-VL',
               'bg-[#1C1B18]/8'
             )}
           </div>
 
-          {/* Right: ImageGen Pipeline */}
           <div className="md:col-span-4 md:mt-10">
             {renderNode(
               'imggen',
-              'gen-audit',
+              'assets-audit',
               <Sparkles className="w-4.5 h-4.5 text-[#C07A28]" />,
               `${genApproved} / ${samples.length} 产出已审计`,
               '进入 BBox 质量审计工作台',

@@ -12,27 +12,24 @@ const STATUS_OPTIONS: { value: SignalStatus; label: string }[] = [
 ];
 
 const VIEW_META: Record<NavTab, { title: string; en: string }> = {
-  dashboard: { title: '集成大盘', en: 'Overview' },
-  'rag-match': { title: 'RAG 资产匹配', en: 'RAG Matching' },
-  'gen-audit': { title: '生图产出审计', en: 'Generation Audit' },
-  assets: { title: '图片资产库', en: 'Asset Hub' },
-  models: { title: '模型运行监控', en: 'Model Cluster' },
-  'api-config': { title: '接口与接入配置', en: 'API Config' },
+  dashboard: { title: '总览大盘', en: 'Overview' },
+  'rag-studio': { title: 'RAG 知识与审阅', en: 'Wiki · Templates · Query' },
+  'assets-audit': { title: '资产与生图审计', en: 'Asset Mounts & Audit' },
+  infra: { title: '模型与接入', en: 'Models & API Contracts' },
 };
 
 const MOBILE_TABS: { id: NavTab; label: string }[] = [
-  { id: 'dashboard', label: '大盘' },
-  { id: 'rag-match', label: 'RAG 匹配' },
-  { id: 'gen-audit', label: '生图审计' },
-  { id: 'assets', label: '资产库' },
-  { id: 'models', label: '模型监控' },
-  { id: 'api-config', label: '接口配置' },
+  { id: 'dashboard', label: '总览大盘' },
+  { id: 'rag-studio', label: 'RAG 审阅' },
+  { id: 'assets-audit', label: '资产与审计' },
+  { id: 'infra', label: '模型与接入' },
 ];
 
 export const TopSignalBar: React.FC = () => {
   const {
     activeTab,
     setActiveTab,
+    setInfraTab,
     pipelines,
     setPipelineStatus,
     pingPipeline,
@@ -158,7 +155,7 @@ export const TopSignalBar: React.FC = () => {
                           </div>
                         </div>
 
-                        <div className="mt-2.5 flex items-center justify-between text-[11px] font-mono text-[#5F5C55] bg-white/50 rounded-xl px-2.5 py-1.5">
+                        <div className="mt-2.5 flex items-center justify-between text-[11px] font-mono text-[#5F5C55] bg-white/70 rounded-xl px-2.5 py-1.5">
                           <span>
                             延迟：
                             {pipeline.latencyMs !== null
@@ -184,7 +181,7 @@ export const TopSignalBar: React.FC = () => {
                                   className={`py-1.5 px-2 rounded-xl text-[11px] font-medium transition-colors ${
                                     pipeline.status === opt.value
                                       ? 'bg-[#D97757] text-white shadow-sm'
-                                      : 'bg-white/60 text-[#5F5C55] hover:bg-white'
+                                      : 'bg-white/70 text-[#5F5C55] hover:bg-white'
                                   }`}
                                 >
                                   {opt.label}
@@ -202,7 +199,7 @@ export const TopSignalBar: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => handleTestOne(pipeline.id)}
-                            className="flex-1 py-1.5 px-2.5 rounded-xl bg-white/75 hover:bg-white text-xs font-medium text-[#1C1B18] border border-[#1C1B18]/10 flex items-center justify-center gap-1.5 transition-colors"
+                            className="flex-1 py-1.5 px-2.5 rounded-xl bg-white/85 hover:bg-white text-xs font-medium text-[#1C1B18] border border-[#1C1B18]/10 flex items-center justify-center gap-1.5 transition-colors"
                           >
                             <RefreshCw className="w-3.5 h-3.5" />
                             探测连通性
@@ -211,7 +208,8 @@ export const TopSignalBar: React.FC = () => {
                             type="button"
                             onClick={() => {
                               setOpenPopoverId(null);
-                              setActiveTab('api-config');
+                              setInfraTab('api');
+                              setActiveTab('infra');
                             }}
                             className="py-1.5 px-2.5 rounded-xl bg-[#1C1B18]/6 hover:bg-[#1C1B18]/12 text-xs font-medium text-[#1C1B18] flex items-center gap-1 transition-colors"
                           >
@@ -248,7 +246,7 @@ export const TopSignalBar: React.FC = () => {
             initial={{ opacity: 0, y: -6 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
-            className="lg:hidden mt-2 glass-panel rounded-2xl p-2 grid grid-cols-3 gap-1.5"
+            className="lg:hidden mt-2 glass-panel rounded-2xl p-2 grid grid-cols-2 sm:grid-cols-4 gap-1.5"
           >
             {MOBILE_TABS.map((t) => (
               <button

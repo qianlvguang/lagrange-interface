@@ -6,10 +6,8 @@ import {
   ChevronRight,
   Cpu,
   FileSearch,
-  Image as ImageIcon,
+  Layers,
   LayoutDashboard,
-  PlugZap,
-  ShieldCheck,
 } from 'lucide-react';
 import { useLagrange } from '../../context/LagrangeContext';
 import type { NavTab } from '../../types/lagrange';
@@ -23,19 +21,25 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { id: 'dashboard', label: '集成大盘', subtitle: '全链路总览', icon: LayoutDashboard },
-  { id: 'rag-match', label: 'RAG 资产匹配', subtitle: '配图 & 建档', icon: FileSearch },
-  { id: 'gen-audit', label: '生图产出审计', subtitle: 'BBox & 质检', icon: ShieldCheck },
-  { id: 'assets', label: '图片资产库', subtitle: '统一素材池', icon: ImageIcon },
-  { id: 'models', label: '模型运行监控', subtitle: '算力 & 延迟', icon: Cpu },
-  { id: 'api-config', label: '接口与接入配置', subtitle: '契约 & 联调', icon: PlugZap },
+  { id: 'dashboard', label: '总览大盘', subtitle: '全链路拓扑', icon: LayoutDashboard },
+  { id: 'rag-studio', label: 'RAG 知识与审阅', subtitle: '双空间 · 挂载 · 检索', icon: FileSearch },
+  { id: 'assets-audit', label: '资产与生图审计', subtitle: 'Inode 池 · 质检', icon: Layers },
+  { id: 'infra', label: '模型与接入', subtitle: '推理集群 · 契约', icon: Cpu },
 ];
 
 export const Sidebar: React.FC = () => {
-  const { activeTab, setActiveTab, pipelines, docs, samples, models } = useLagrange();
+  const {
+    activeTab,
+    setActiveTab,
+    setInfraTab,
+    pipelines,
+    mounts,
+    samples,
+    models,
+  } = useLagrange();
   const [collapsed, setCollapsed] = useState(false);
 
-  const unmatchedCount = docs.filter((d) => d.matchStatus !== 'matched').length;
+  const proposedMounts = mounts.filter((m) => m.confirmState !== 'confirmed').length;
   const pendingAuditCount = samples.filter((s) => s.status === 'pending').length;
   const onlinePipelines = pipelines.filter((p) => p.status === 'connected').length;
   const runningModels = models.filter((m) => m.status === 'running').length;
@@ -84,15 +88,15 @@ export const Sidebar: React.FC = () => {
           </button>
         </div>
 
-        {/* Navigation */}
-        <nav className="flex-1 flex flex-col gap-1 mt-1" aria-label="主导航">
+        {/* Navigation (4 focused workspaces) */}
+        <nav className="flex-1 flex flex-col gap-1.5 mt-1" aria-label="主导航">
           {NAV_ITEMS.map((item) => {
             const active = activeTab === item.id;
             const Icon = item.icon;
             const badge =
-              item.id === 'rag-match' && unmatchedCount > 0
-                ? unmatchedCount
-                : item.id === 'gen-audit' && pendingAuditCount > 0
+              item.id === 'rag-studio' && proposedMounts > 0
+                ? proposedMounts
+                : item.id === 'assets-audit' && pendingAuditCount > 0
                   ? pendingAuditCount
                   : null;
 
@@ -147,8 +151,11 @@ export const Sidebar: React.FC = () => {
         <div className="mt-3 pt-3 border-t border-[#1C1B18]/8">
           <button
             type="button"
-            onClick={() => setActiveTab('api-config')}
-            title="点击前往管线接入配置"
+            onClick={() => {
+              setInfraTab('models');
+              setActiveTab('infra');
+            }}
+            title="点击前往模型与接入中心"
             className={`w-full rounded-2xl bg-white/50 hover:bg-white/80 border border-white/80 transition-colors text-left ${
               collapsed ? 'p-2.5 flex justify-center' : 'px-3 py-2.5'
             }`}

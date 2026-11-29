@@ -1,10 +1,8 @@
-export type NavTab =
-  | 'dashboard'
-  | 'rag-match'
-  | 'gen-audit'
-  | 'assets'
-  | 'models'
-  | 'api-config';
+export type NavTab = 'dashboard' | 'rag-studio' | 'assets-audit' | 'infra';
+
+export type RagSubTab = 'review' | 'tree' | 'query';
+export type AssetsAuditSubTab = 'assets' | 'audit';
+export type InfraSubTab = 'models' | 'api';
 
 export type PipelineId = 'asset' | 'rag' | 'imggen' | 'model';
 
@@ -55,24 +53,97 @@ export interface ImageAsset {
   createdAt: string;
 }
 
+export type DocNamespace = 'wiki' | 'template';
 export type DocPriority = 'P0' | 'P1' | 'P2' | 'P3';
-
 export type DocMatchStatus = 'matched' | 'pending' | 'unmatched';
+export type DocReviewState = 'unreviewed' | 'approved' | 'needs_revision';
+
+export interface DocChunk {
+  id: string;
+  heading: string;
+  content: string;
+  tokens: number;
+}
 
 export interface RagDoc {
   id: string;
+  namespace: DocNamespace;
+  mountPath: string;
+  blockName: string;
   title: string;
   domain: string;
   priority: DocPriority;
+  reviewState: DocReviewState;
   summary: string;
+  bodyMarkdown: string;
+  chunks: DocChunk[];
   rules: string[];
   aliases: string[];
+  linkedDocIds: string[];
   primaryAssetId: string | null;
   boundAssetIds: string[];
   candidateAssetIds: string[];
   matchStatus: DocMatchStatus;
   updatedAt: string;
   createdFromImage?: boolean;
+}
+
+export type MountType = 'canonical' | 'symlink' | 'case_attachment';
+export type MountRole = 'standard_ref' | 'variant_ref' | 'positive_case' | 'negative_case';
+export type MountConfirmState = 'confirmed' | 'proposed' | 'conflict';
+
+export interface AlignmentSignals {
+  l0Anchor: number;
+  l1Lexical: number;
+  l2LocalVisual: number;
+  l3VlmScore?: number;
+}
+
+export interface AssetMount {
+  id: string;
+  assetId: string;
+  targetDocId: string;
+  namespace: DocNamespace;
+  mountPath: string;
+  mountType: MountType;
+  role: MountRole;
+  confirmState: MountConfirmState;
+  confidence: number;
+  alignmentSignals: AlignmentSignals;
+  vlmVerdict?: string;
+  confirmedAt?: string;
+}
+
+export interface RagModelBindings {
+  embeddingModelId: string;
+  rerankerModelId: string;
+  vlmModelId: string;
+}
+
+export interface RagQueryHit {
+  doc: RagDoc;
+  score: number;
+  matchedChunk: DocChunk;
+  mountedAssets: { asset: ImageAsset; mountType: MountType; confirmState: MountConfirmState }[];
+  scoreDetail: {
+    lexical: number;
+    embedding: number;
+    rerank: number;
+  };
+}
+
+export interface RagQueryResponse {
+  queryId: string;
+  latencyMs: number;
+  usedModels: {
+    embedding: string;
+    reranker: string | null;
+    vlm: string | null;
+  };
+  hits: RagQueryHit[];
+  vlmSynthesis: string | null;
+  rawRequest: Record<string, unknown>;
+  rawResponse: Record<string, unknown>;
 }
 
 /** [ymin, xmin, ymax, xmax] normalized 0-1000 */

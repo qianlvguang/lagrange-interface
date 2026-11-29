@@ -1,18 +1,30 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Check, FilePlus2, Image as ImageIcon, Plus, Search, Sparkles, X } from 'lucide-react';
+import {
+  BookOpen,
+  Check,
+  FileCode2,
+  FilePlus2,
+  Image as ImageIcon,
+  Plus,
+  Search,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { useLagrange } from '../../context/LagrangeContext';
-import type { DocPriority } from '../../types/lagrange';
+import type { DocNamespace, DocPriority } from '../../types/lagrange';
 
-const DOMAIN_OPTIONS = ['体育联赛', 'IP 角色', '品牌标识', '商品类目', '其他实体'];
+const WIKI_DOMAINS = ['体育联赛', 'IP 角色', '品牌标识', '商品类目', '纹样与工艺'];
+const TEMPLATE_DOMAINS = ['通用审核', '体育审核', '动漫审核', '品牌审核', '奢侈品审核'];
 const PRIORITY_OPTIONS: DocPriority[] = ['P0', 'P1', 'P2', 'P3'];
 
-function slugifyId(name: string): string {
+function slugifyId(name: string, ns: DocNamespace): string {
+  const prefix = ns === 'wiki' ? 'kb_' : 'tpl_';
   const cleaned = name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
-  return cleaned ? `kb_${cleaned}` : `kb_asset_${Date.now().toString(36).slice(-4)}`;
+  return cleaned ? `${prefix}${cleaned}` : `${prefix}asset_${Date.now().toString(36).slice(-4)}`;
 }
 
 export const CreateDocFromImageModal: React.FC = () => {
@@ -20,11 +32,12 @@ export const CreateDocFromImageModal: React.FC = () => {
     createDocModalOpen,
     createDocPresetAssetIds,
     closeCreateDocModal,
+    ragNamespace,
     assets,
     createDocFromImages,
-    setActiveTab,
   } = useLagrange();
 
+  const [namespace, setNamespace] = useState<DocNamespace>(ragNamespace);
   const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
   const [assetQuery, setAssetQuery] = useState('');
   const [docId, setDocId] = useState('');
@@ -38,6 +51,8 @@ export const CreateDocFromImageModal: React.FC = () => {
 
   useEffect(() => {
     if (!createDocModalOpen) return;
+    const ns = ragNamespace;
+    setNamespace(ns);
     const preset = createDocPresetAssetIds.length
       ? createDocPresetAssetIds
       : assets[0]
@@ -48,29 +63,48 @@ export const CreateDocFromImageModal: React.FC = () => {
 
     const primary = assets.find((a) => a.id === preset[0]);
     if (primary) {
-      setTitle(`${primary.nameZh}（${primary.nameEn}）`);
-      setDocId(slugifyId(primary.nameEn || primary.id));
+      setTitle(
+        ns === 'wiki'
+          ? `${primary.nameZh}（${primary.nameEn}）`
+          : `${primary.nameZh} 专项审核模板`
+      );
+      setDocId(slugifyId(primary.nameEn || primary.id, ns));
       setDomain(
-        DOMAIN_OPTIONS.includes(primary.category) ? primary.category : '品牌标识'
+        ns === 'wiki'
+          ? WIKI_DOMAINS.includes(primary.category)
+            ? primary.category
+            : '品牌标识'
+          : '品牌审核'
       );
       setPriority('P1');
       setAliasesText([primary.nameZh, primary.nameEn, ...primary.tags.slice(0, 2)].join(', '));
       setSummary(
-        `基于图片资产 ${primary.id}（${primary.nameZh}）直接创建的多模态 RAG 知识文档，用于视觉特征比对与检索召回。`
+        ns === 'wiki'
+          ? `基于图片 Inode ${primary.id}（${primary.nameZh}）建立的 Wiki 百科实体，图片将以 canonical 权威挂载。`
+          : `基于图片样本 ${primary.id}（${primary.nameZh}）创建的审核 Prompt 模板，图片将以判例附件挂载。`
       );
       setRulesText(
-        `核验商品表面印刷图案与主参考图 ${primary.id} 的几何及配色一致性\n未取得官方授权白名单时触发侵权复核`
+        ns === 'wiki'
+          ? `核验商品表面印刷图案与权威图 ${primary.id} 的几何及配色一致性\n未取得官方授权白名单时触发侵权复核`
+          : `对照关联 Wiki 标准图核验图文结构\n局部变体需标注置信度与 BBox 坐标`
       );
     } else {
       setTitle('');
-      setDocId(`kb_custom_${Date.now().toString(36).slice(-4)}`);
-      setDomain('品牌标识');
+      setDocId(slugifyId('', ns));
+      setDomain(ns === 'wiki' ? '品牌标识' : '品牌审核');
       setPriority('P1');
       setAliasesText('');
       setSummary('');
       setRulesText('');
     }
-  }, [createDocModalOpen, createDocPresetAssetIds, assets]);
+  }, [createDocModalOpen, createDocPresetAssetIds, assets, ragNamespace]);
+
+  const switchNamespace = (nextNs: DocNamespace) => {
+    setNamespace(nextNs);
+    const baseName = docId.replace(/^(kb_|tpl_)/, '');
+    setDocId(`${nextNs === 'wiki' ? 'kb_' : 'tpl_'}${baseName}`);
+    setDomain(nextNs === 'wiki' ? WIKI_DOMAINS[0] : TEMPLATE_DOMAINS[0]);
+  };
 
   const filteredAssets = useMemo(() => {
     const q = assetQuery.trim().toLowerCase();
@@ -86,9 +120,7 @@ export const CreateDocFromImageModal: React.FC = () => {
 
   const toggleAsset = (assetId: string) => {
     setSelectedAssetIds((prev) =>
-      prev.includes(assetId)
-        ? prev.filter((id) => id !== assetId)
-        : [...prev, assetId]
+      prev.includes(assetId) ? prev.filter((id) => id !== assetId) : [...prev, assetId]
     );
   };
 
@@ -99,10 +131,11 @@ export const CreateDocFromImageModal: React.FC = () => {
     try {
       await createDocFromImages({
         id: docId,
+        namespace,
         title,
         domain,
         priority,
-        summary: summary || `基于图片资产 ${selectedAssetIds.join(', ')} 新建的 RAG 文档。`,
+        summary: summary || `基于图片资产 ${selectedAssetIds.join(', ')} 新建。`,
         rules: rulesText
           .split('\n')
           .map((s) => s.trim())
@@ -115,11 +148,12 @@ export const CreateDocFromImageModal: React.FC = () => {
         primaryAssetId: selectedAssetIds[0] ?? null,
       });
       closeCreateDocModal();
-      setActiveTab('rag-match');
     } finally {
       setSubmitting(false);
     }
   };
+
+  const domainOptions = namespace === 'wiki' ? WIKI_DOMAINS : TEMPLATE_DOMAINS;
 
   return (
     <AnimatePresence>
@@ -141,17 +175,17 @@ export const CreateDocFromImageModal: React.FC = () => {
             className="relative w-full max-w-4xl max-h-[90vh] overflow-hidden glass-panel rounded-3xl flex flex-col"
           >
             {/* Header */}
-            <div className="px-6 py-4 border-b border-[#1C1B18]/8 flex items-center justify-between">
+            <div className="px-6 py-4 border-b border-[#1C1B18]/8 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-2xl bg-[#D97757]/14 text-[#D97757] flex items-center justify-center">
                   <FilePlus2 className="w-4.5 h-4.5" />
                 </div>
                 <div>
                   <h2 className="font-serif text-xl font-semibold text-[#1C1B18]">
-                    根据图片资产创建新 RAG Doc
+                    根据图片创建并挂载新 Doc
                   </h2>
                   <p className="text-xs text-[#5F5C55]">
-                    选择图片资产管理管线中的标准图元，自动建档并建立双向视觉索引
+                    选择挂载至 Wiki 百科空间（权威参考图）或审核模板空间（判例附件）
                   </p>
                 </div>
               </div>
@@ -175,7 +209,7 @@ export const CreateDocFromImageModal: React.FC = () => {
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-[#1C1B18] flex items-center gap-1.5">
                     <ImageIcon className="w-3.5 h-3.5 text-[#D97757]" />
-                    选择关联图片（首张为主参考图）
+                    选择挂载图片（首张为主挂载）
                   </span>
                   <span className="text-[11px] font-mono text-[#8C887F]">
                     已选 {selectedAssetIds.length} 张
@@ -221,7 +255,7 @@ export const CreateDocFromImageModal: React.FC = () => {
                           )}
                           {selectedIdx === 0 && (
                             <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-[#1C1B18]/80 text-[9px] text-white font-medium">
-                              主图
+                              主挂载
                             </span>
                           )}
                         </div>
@@ -237,25 +271,63 @@ export const CreateDocFromImageModal: React.FC = () => {
                 </div>
               </div>
 
-              {/* Right: Doc metadata form */}
+              {/* Right: Namespace & Metadata form */}
               <div className="lg:col-span-7 flex flex-col gap-3.5">
+                {/* Namespace isolation switch */}
+                <div>
+                  <label className="block text-xs font-medium text-[#5F5C55] mb-1.5">
+                    目标命名空间（物理隔离）
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => switchNamespace('wiki')}
+                      className={`p-2.5 rounded-xl border text-left flex items-center gap-2 transition-all ${
+                        namespace === 'wiki'
+                          ? 'bg-[#2F855A]/12 border-[#2F855A]/50 text-[#1C1B18]'
+                          : 'bg-white/60 border-white text-[#5F5C55]'
+                      }`}
+                    >
+                      <BookOpen className="w-4 h-4 text-[#2F855A] shrink-0" />
+                      <div>
+                        <div className="text-xs font-semibold">Wiki 百科 (/wiki)</div>
+                        <div className="text-[10px] text-[#5F5C55]">挂载类型: canonical</div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => switchNamespace('template')}
+                      className={`p-2.5 rounded-xl border text-left flex items-center gap-2 transition-all ${
+                        namespace === 'template'
+                          ? 'bg-[#D97757]/12 border-[#D97757]/50 text-[#1C1B18]'
+                          : 'bg-white/60 border-white text-[#5F5C55]'
+                      }`}
+                    >
+                      <FileCode2 className="w-4 h-4 text-[#D97757] shrink-0" />
+                      <div>
+                        <div className="text-xs font-semibold">审核模板 (/templates)</div>
+                        <div className="text-[10px] text-[#5F5C55]">挂载类型: case_attachment</div>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-[#5F5C55] mb-1">
-                      Doc 名称 / 实体标题 *
+                      文档标题 *
                     </label>
                     <input
                       type="text"
                       required
                       value={title}
                       onChange={(e) => setTitle(e.target.value)}
-                      placeholder="例如：地平线户外日出徽（Horizon）"
                       className="w-full px-3 py-2 rounded-xl glass-inset text-xs text-[#1C1B18] focus:outline-none focus:ring-2 focus:ring-[#D97757]/35"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-[#5F5C55] mb-1">
-                      Doc Entity ID
+                      Doc ID
                     </label>
                     <input
                       type="text"
@@ -269,14 +341,14 @@ export const CreateDocFromImageModal: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-[#5F5C55] mb-1">
-                      知识领域分类
+                      所属分类目录
                     </label>
                     <select
                       value={domain}
                       onChange={(e) => setDomain(e.target.value)}
                       className="w-full px-3 py-2 rounded-xl glass-inset text-xs text-[#1C1B18] focus:outline-none focus:ring-2 focus:ring-[#D97757]/35"
                     >
-                      {DOMAIN_OPTIONS.map((opt) => (
+                      {domainOptions.map((opt) => (
                         <option key={opt} value={opt}>
                           {opt}
                         </option>
@@ -285,7 +357,7 @@ export const CreateDocFromImageModal: React.FC = () => {
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-[#5F5C55] mb-1">
-                      审核优先级
+                      优先级
                     </label>
                     <div className="grid grid-cols-4 gap-1.5">
                       {PRIORITY_OPTIONS.map((p) => (
@@ -308,47 +380,44 @@ export const CreateDocFromImageModal: React.FC = () => {
 
                 <div>
                   <label className="block text-xs font-medium text-[#5F5C55] mb-1">
-                    检索别名（逗号分隔）
+                    别名与对齐关键词（逗号分隔）
                   </label>
                   <input
                     type="text"
                     value={aliasesText}
                     onChange={(e) => setAliasesText(e.target.value)}
-                    placeholder="中文别名, 英文全称, 常见缩写"
                     className="w-full px-3 py-2 rounded-xl glass-inset text-xs text-[#1C1B18] focus:outline-none focus:ring-2 focus:ring-[#D97757]/35"
                   />
                 </div>
 
                 <div>
                   <label className="block text-xs font-medium text-[#5F5C55] mb-1">
-                    Doc 语义摘要
+                    语义摘要 / 模板指令
                   </label>
                   <textarea
                     rows={2}
                     value={summary}
                     onChange={(e) => setSummary(e.target.value)}
-                    placeholder="描述该实体的视觉特征与适用商品类目..."
                     className="w-full px-3 py-2 rounded-xl glass-inset text-xs text-[#1C1B18] focus:outline-none focus:ring-2 focus:ring-[#D97757]/35 resize-none"
                   />
                 </div>
 
                 <div>
                   <label className="block text-xs font-medium text-[#5F5C55] mb-1">
-                    判定规则条文（每行一条）
+                    结构化判定规则（每行一条）
                   </label>
                   <textarea
-                    rows={3}
+                    rows={2}
                     value={rulesText}
                     onChange={(e) => setRulesText(e.target.value)}
-                    placeholder="每行输入一条 RAG 判定规则..."
                     className="w-full px-3 py-2 rounded-xl glass-inset text-xs text-[#1C1B18] focus:outline-none focus:ring-2 focus:ring-[#D97757]/35 resize-none"
                   />
                 </div>
 
-                <div className="mt-1 p-3 rounded-2xl bg-[#D97757]/8 border border-[#D97757]/18 flex items-center gap-2.5 text-xs text-[#5F5C55]">
+                <div className="p-3 rounded-2xl bg-[#D97757]/8 border border-[#D97757]/18 flex items-center gap-2 text-xs text-[#5F5C55]">
                   <Sparkles className="w-4 h-4 text-[#D97757] shrink-0" />
-                  <span>
-                    提交后将调用 <code className="font-mono text-[#1C1B18]">POST /docs/from-image</code> 创建知识实体，并自动将该图片资产标记为 RAG 可召回。
+                  <span className="font-mono text-[11px] truncate">
+                    挂载路径预览：{namespace === 'wiki' ? '/wiki' : '/templates'}/{domain}/{docId || 'new_doc'}
                   </span>
                 </div>
               </div>
@@ -361,8 +430,7 @@ export const CreateDocFromImageModal: React.FC = () => {
                   <span className="text-[#C54B38]">请至少选择 1 张图片资产</span>
                 ) : (
                   <span>
-                    主参考图：<strong className="font-mono text-[#1C1B18]">{selectedAssetIds[0]}</strong>
-                    {selectedAssetIds.length > 1 && ` 等共 ${selectedAssetIds.length} 张`}
+                    主挂载 Inode：<strong className="font-mono text-[#1C1B18]">{selectedAssetIds[0]}</strong>
                   </span>
                 )}
               </div>
@@ -381,7 +449,7 @@ export const CreateDocFromImageModal: React.FC = () => {
                   className="px-4 py-2 rounded-xl text-xs font-medium bg-[#D97757] hover:bg-[#C66343] text-white shadow-[0_6px_16px_rgba(217,119,87,0.28)] flex items-center gap-1.5 transition-all disabled:opacity-50"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  {submitting ? '正在建档...' : '确认创建并绑定资产'}
+                  {submitting ? '正在建档...' : '确认建档并挂载'}
                 </button>
               </div>
             </div>

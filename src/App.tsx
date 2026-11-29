@@ -5,12 +5,10 @@ import { ToastContainer } from './components/common/ToastContainer';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopSignalBar } from './components/layout/TopSignalBar';
 import { CreateDocFromImageModal } from './components/modals/CreateDocFromImageModal';
-import { ApiConfigView } from './components/views/ApiConfigView';
-import { AssetHubView } from './components/views/AssetHubView';
+import { AssetsAuditView } from './components/views/AssetsAuditView';
 import { DashboardView } from './components/views/DashboardView';
-import { GenAuditView } from './components/views/GenAuditView';
-import { ModelMonitorView } from './components/views/ModelMonitorView';
-import { RagMatchView } from './components/views/RagMatchView';
+import { InfraView } from './components/views/InfraView';
+import { RagStudioView } from './components/views/RagStudioView';
 import { LagrangeProvider, useLagrange } from './context/LagrangeContext';
 
 const MainShell: React.FC = () => {
@@ -20,16 +18,12 @@ const MainShell: React.FC = () => {
     switch (activeTab) {
       case 'dashboard':
         return <DashboardView />;
-      case 'rag-match':
-        return <RagMatchView />;
-      case 'gen-audit':
-        return <GenAuditView />;
-      case 'assets':
-        return <AssetHubView />;
-      case 'models':
-        return <ModelMonitorView />;
-      case 'api-config':
-        return <ApiConfigView />;
+      case 'rag-studio':
+        return <RagStudioView />;
+      case 'assets-audit':
+        return <AssetsAuditView />;
+      case 'infra':
+        return <InfraView />;
     }
   };
 

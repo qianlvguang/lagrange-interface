@@ -2,22 +2,29 @@ import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
+  BookOpen,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  FileCode2,
   Folder,
   FolderOpen,
   FolderTree,
   Layers,
+  Link2,
   Search,
 } from 'lucide-react';
 import {
-  RAG_REFACTORED_TREE,
+  RAG_QUARANTINE_TREE,
+  RAG_TEMPLATE_TREE,
   RAG_TREE_SUMMARY,
+  RAG_WIKI_TREE,
   type RagTreeNode,
 } from '../../data/ragDocTree';
 import { GlassCard } from '../common/GlassCard';
+
+type TreeSpace = 'wiki' | 'template' | 'quarantine';
 
 function collectAllPaths(nodes: RagTreeNode[]): string[] {
   const out: string[] = [];
@@ -86,33 +93,49 @@ function filterTree(
 }
 
 export const RagTreeExplorer: React.FC = () => {
+  const [space, setSpace] = useState<TreeSpace>('wiki');
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(
-    () => new Set(RAG_REFACTORED_TREE.slice(0, 3).map((n) => n.path))
+    () => new Set(RAG_WIKI_TREE.slice(0, 2).map((n) => n.path))
   );
   const [selectedPath, setSelectedPath] = useState<string>(
-    RAG_REFACTORED_TREE[0]?.path ?? ''
+    RAG_WIKI_TREE[0]?.path ?? ''
   );
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<
     'all' | 'has_unmatched' | 'has_pending'
   >('all');
 
+  const activeRoots = useMemo(() => {
+    if (space === 'wiki') return RAG_WIKI_TREE;
+    if (space === 'template') return RAG_TEMPLATE_TREE;
+    return RAG_QUARANTINE_TREE;
+  }, [space]);
+
+  const switchSpace = (next: TreeSpace) => {
+    setSpace(next);
+    const roots =
+      next === 'wiki'
+        ? RAG_WIKI_TREE
+        : next === 'template'
+          ? RAG_TEMPLATE_TREE
+          : RAG_QUARANTINE_TREE;
+    setExpandedPaths(new Set(roots.slice(0, 2).map((r) => r.path)));
+    setSelectedPath(roots[0]?.path ?? '');
+  };
+
   const allExpandablePaths = useMemo(
-    () => collectAllPaths(RAG_REFACTORED_TREE),
-    []
+    () => collectAllPaths(activeRoots),
+    [activeRoots]
   );
 
   const visibleTree = useMemo(
-    () => filterTree(RAG_REFACTORED_TREE, query, statusFilter),
-    [query, statusFilter]
+    () => filterTree(activeRoots, query, statusFilter),
+    [activeRoots, query, statusFilter]
   );
 
   const selectedNode = useMemo(
-    () =>
-      findNodeByPath(RAG_REFACTORED_TREE, selectedPath) ??
-      RAG_REFACTORED_TREE[0] ??
-      null,
-    [selectedPath]
+    () => findNodeByPath(activeRoots, selectedPath) ?? activeRoots[0] ?? null,
+    [activeRoots, selectedPath]
   );
 
   const toggleExpand = (path: string) => {
@@ -197,7 +220,13 @@ export const RagTreeExplorer: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              <div className="hidden sm:flex w-12 h-1.5 rounded-full bg-[#1C1B18]/8 overflow-hidden">
+              {node.crossLinkCount > 0 && (
+                <span className="hidden xl:inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#D97757]/10 text-[#C66343] font-mono text-[10px]">
+                  <Link2 className="w-2.5 h-2.5" />
+                  {node.crossLinkCount}
+                </span>
+              )}
+              <div className="hidden sm:flex w-11 h-1.5 rounded-full bg-[#1C1B18]/8 overflow-hidden">
                 <div
                   className="h-full bg-[#2F855A]"
                   style={{ width: `${matchedPct}%` }}
@@ -236,59 +265,103 @@ export const RagTreeExplorer: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Refactor Summary Banner */}
+      {/* Dual-Namespace Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <GlassCard padding="sm">
-          <div className="text-[11px] text-[#5F5C55]">目录结构收敛</div>
+          <div className="text-[11px] text-[#5F5C55]">Wiki 百科空间 (/wiki)</div>
           <div className="mt-1 font-serif text-2xl font-semibold text-[#1C1B18]">
-            {RAG_TREE_SUMMARY.legacyFolderCount} → {RAG_TREE_SUMMARY.rootDomainCount}
+            {RAG_TREE_SUMMARY.wikiDocCount.toLocaleString()}
             <span className="text-xs font-sans font-normal text-[#8C887F] ml-1.5">
-              根域 / {RAG_TREE_SUMMARY.newLeafFolderCount} 叶子
+              {RAG_TREE_SUMMARY.wikiRootCount} 根域 / {RAG_TREE_SUMMARY.wikiLeafCount} 叶子
             </span>
           </div>
         </GlassCard>
         <GlassCard padding="sm">
-          <div className="text-[11px] text-[#5F5C55]">纳管文档总量</div>
+          <div className="text-[11px] text-[#5F5C55]">审核模板空间 (/templates)</div>
           <div className="mt-1 font-serif text-2xl font-semibold text-[#1C1B18]">
-            {RAG_TREE_SUMMARY.totalDocs.toLocaleString()}
+            {RAG_TREE_SUMMARY.templateDocCount.toLocaleString()}
             <span className="text-xs font-sans font-normal text-[#8C887F] ml-1.5">
-              最大 {RAG_TREE_SUMMARY.maxDepth} 级深度
+              {RAG_TREE_SUMMARY.templateRootCount} 根域 / {RAG_TREE_SUMMARY.templateLeafCount} 叶子
             </span>
           </div>
         </GlassCard>
         <GlassCard padding="sm">
-          <div className="text-[11px] text-[#5F5C55]">配图状态总览</div>
-          <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] font-mono">
-            <span className="px-2 py-0.5 rounded-full bg-[#2F855A]/14 text-[#246A47]">
-              已匹配 {RAG_TREE_SUMMARY.statusCounts.matched.toLocaleString()}
-            </span>
-            <span className="px-2 py-0.5 rounded-full bg-[#C07A28]/14 text-[#9C611B]">
-              待确认 {RAG_TREE_SUMMARY.statusCounts.pending}
-            </span>
-            <span className="px-2 py-0.5 rounded-full bg-[#C54B38]/12 text-[#B33D2B]">
-              未配图 {RAG_TREE_SUMMARY.statusCounts.unmatched.toLocaleString()}
+          <div className="text-[11px] text-[#5F5C55]">跨空间自动符号链接</div>
+          <div className="mt-1 font-serif text-2xl font-semibold text-[#1C1B18]">
+            {RAG_TREE_SUMMARY.crossLinkPairs}
+            <span className="text-xs font-sans font-normal text-[#8C887F] ml-1.5">
+              对 ({RAG_TREE_SUMMARY.crossLinkedTemplates} 模板 ↔ {RAG_TREE_SUMMARY.crossLinkedWikis} Wiki)
             </span>
           </div>
         </GlassCard>
         <GlassCard padding="sm">
-          <div className="text-[11px] text-[#5F5C55]">数据治理发现</div>
+          <div className="text-[11px] text-[#5F5C55]">收敛前原始目录</div>
           <div className="mt-1 font-serif text-2xl font-semibold text-[#1C1B18]">
-            {RAG_TREE_SUMMARY.duplicateTitleGroupCount}
+            {RAG_TREE_SUMMARY.legacyFolderCount} → 8
             <span className="text-xs font-sans font-normal text-[#8C887F] ml-1.5">
-              组跨库重名 · {RAG_TREE_SUMMARY.anomalyDocCount} 条异常隔离
+              + {RAG_TREE_SUMMARY.quarantineDocCount} 条异常隔离
             </span>
           </div>
         </GlassCard>
       </div>
 
+      {/* Physical Isolation Tabs */}
+      <div className="glass-panel rounded-2xl p-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => switchSpace('wiki')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2 transition-colors ${
+              space === 'wiki'
+                ? 'bg-[#2F855A] text-white shadow-sm'
+                : 'bg-white/60 text-[#5F5C55] hover:bg-white'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            Wiki 百科树 ({RAG_TREE_SUMMARY.wikiDocCount.toLocaleString()})
+          </button>
+          <button
+            type="button"
+            onClick={() => switchSpace('template')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2 transition-colors ${
+              space === 'template'
+                ? 'bg-[#D97757] text-white shadow-sm'
+                : 'bg-white/60 text-[#5F5C55] hover:bg-white'
+            }`}
+          >
+            <FileCode2 className="w-3.5 h-3.5" />
+            审核模板树 ({RAG_TREE_SUMMARY.templateDocCount.toLocaleString()})
+          </button>
+          <button
+            type="button"
+            onClick={() => switchSpace('quarantine')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2 transition-colors ${
+              space === 'quarantine'
+                ? 'bg-[#1C1B18] text-white shadow-sm'
+                : 'bg-white/60 text-[#5F5C55] hover:bg-white'
+            }`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5" />
+            异常隔离区 ({RAG_TREE_SUMMARY.quarantineDocCount})
+          </button>
+        </div>
+
+        <span className="text-[11px] font-mono text-[#8C887F] px-2">
+          Total {RAG_TREE_SUMMARY.totalDocs.toLocaleString()} Docs · 100% Isolated
+        </span>
+      </div>
+
       {/* Interactive Split Tree + Node Inspector */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left Tree Navigator (6 cols) */}
         <GlassCard padding="md" className="lg:col-span-6 flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#1C1B18]">
               <FolderTree className="w-4 h-4 text-[#D97757]" />
-              重构后 RAG 标准文件树
+              {space === 'wiki'
+                ? '/wiki 百科目录树'
+                : space === 'template'
+                  ? '/templates 审核模板目录树'
+                  : '/_quarantine 异常隔离树'}
             </div>
             <div className="flex items-center gap-1.5">
               <button
@@ -343,7 +416,7 @@ export const RagTreeExplorer: React.FC = () => {
             </div>
           </div>
 
-          <div className="max-h-[560px] overflow-y-auto pr-1 space-y-1">
+          <div className="max-h-[540px] overflow-y-auto pr-1 space-y-1">
             {visibleTree.length > 0 ? (
               renderTreeNodes(visibleTree)
             ) : (
@@ -354,7 +427,6 @@ export const RagTreeExplorer: React.FC = () => {
           </div>
         </GlassCard>
 
-        {/* Right Node Inspector (6 cols) */}
         <GlassCard padding="lg" className="lg:col-span-6 flex flex-col gap-4">
           {selectedNode ? (
             <>
@@ -373,7 +445,6 @@ export const RagTreeExplorer: React.FC = () => {
                 )}
               </div>
 
-              {/* Status Breakdown */}
               <div className="grid grid-cols-3 gap-2.5">
                 <div className="p-3 rounded-2xl bg-[#2F855A]/10 border border-[#2F855A]/15">
                   <div className="text-[11px] text-[#246A47]">已匹配</div>
@@ -395,7 +466,6 @@ export const RagTreeExplorer: React.FC = () => {
                 </div>
               </div>
 
-              {/* Legacy Folders Traceability */}
               <div>
                 <div className="text-xs font-semibold text-[#1C1B18] mb-2">
                   整合的原始目录溯源 ({selectedNode.legacyFolders.length})
@@ -413,7 +483,6 @@ export const RagTreeExplorer: React.FC = () => {
                 </div>
               </div>
 
-              {/* Representative Docs */}
               <div>
                 <div className="text-xs font-semibold text-[#1C1B18] mb-2">
                   代表性文档样例 ({previewSamples.length})
@@ -425,8 +494,15 @@ export const RagTreeExplorer: React.FC = () => {
                       className="p-2.5 rounded-xl bg-white/65 border border-white flex items-center justify-between gap-2"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-medium text-[#1C1B18] truncate">
-                          {s.title}
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-medium text-[#1C1B18] truncate">
+                            {s.title}
+                          </span>
+                          {s.linkedIds && s.linkedIds.length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#D97757]/12 text-[#C66343] text-[9.5px] font-mono shrink-0">
+                              跨链 {s.linkedIds.length}
+                            </span>
+                          )}
                         </div>
                         <div className="text-[10.5px] font-mono text-[#8C887F] truncate">
                           {s.docId} · 原目录 {s.legacyFolder}
