@@ -1,6 +1,8 @@
 import type {
   AlignmentSignals,
+  AssetEligibilityEvaluation,
   AssetMount,
+  AssetRoutingClass,
   AuditStatus,
   DocNamespace,
   ImageAsset,
@@ -697,5 +699,91 @@ export async function runDocIntelligenceSummary(params: {
     keyVisualPoints,
     suggestedAliases,
     consistencyNote,
+  };
+}
+
+export interface EligibilityVlmAuditResult {
+  ok: boolean;
+  modelName: string;
+  recommendedRouting: AssetRoutingClass;
+  verdict: string;
+}
+
+/**
+ * Uses the deployed Qwen3.8-Flash-Next (or active VLM) in closed-world mode
+ * to double-check image eligibility, SVG/alpha edges, watermark risk, and routing class.
+ */
+export async function runEligibilityVlmAudit(
+  asset: ImageAsset,
+  evaluation: AssetEligibilityEvaluation,
+  vlmModel: ModelRuntime | undefined,
+  assetConfig: PipelineEndpointConfig
+): Promise<EligibilityVlmAuditResult> {
+  if (!vlmModel || vlmModel.status === 'offline') {
+    return {
+      ok: false,
+      modelName: vlmModel?.name ?? '未绑定模型',
+      recommendedRouting: evaluation.routingClass,
+      verdict: `当前绑定的复核模型 (${vlmModel?.name ?? '未配置'}) 处于 offline 状态，请先在「模型与接入」唤醒。`,
+    };
+  }
+
+  if (assetConfig.mode === 'live') {
+    try {
+      const target = normalizeUrl(
+        assetConfig.baseUrl,
+        `/items/${encodeURIComponent(asset.id)}/eligibility/evaluate`
+      );
+      const res = await fetchWithTimeout(
+        target,
+        {
+          method: 'POST',
+          headers: buildHeaders(assetConfig),
+          body: JSON.stringify({
+            asset_id: asset.id,
+            vlm_model_id: vlmModel.id,
+            media_kind: asset.mediaKind,
+            quality_profile: asset.qualityProfile,
+          }),
+        },
+        assetConfig.timeoutMs
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          recommended_routing?: AssetRoutingClass;
+          verdict?: string;
+        };
+        return {
+          ok: true,
+          modelName: vlmModel.name,
+          recommendedRouting: data.recommended_routing ?? evaluation.routingClass,
+          verdict: data.verdict ?? `Live VLM 复核完成：${evaluation.rationale}`,
+        };
+      }
+    } catch {
+      // Fallback to closed-world deterministic audit
+    }
+  }
+
+  await wait(190);
+  const mediaDesc =
+    asset.mediaKind === 'vector'
+      ? asset.svgMeta?.hasEmbeddedRaster
+        ? '混合 SVG（含内嵌位图）'
+        : '纯矢量 SVG（支持任意规格无损 Alpha 光栅化）'
+      : `${asset.format} 位图（最高 ${evaluation.effectiveWidth}×${evaluation.effectiveHeight}px）`;
+
+  const roleDesc =
+    evaluation.editMaterialRole === 'foreground_motif'
+      ? '前景纹样/徽标贴图 (foreground_motif)'
+      : evaluation.editMaterialRole === 'product_substrate'
+        ? '商品底材载体 (product_substrate)'
+        : '暂不支持直接商品编辑构造';
+
+  return {
+    ok: true,
+    modelName: vlmModel.name,
+    recommendedRouting: evaluation.routingClass,
+    verdict: `[${vlmModel.name} 封闭复核] 介质判定为「${mediaDesc}」，商品编辑角色为「${roleDesc}」。综合评分 ${evaluation.overallScore}/100，${evaluation.recommendedAction}`,
   };
 }

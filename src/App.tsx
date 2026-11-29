@@ -5,6 +5,7 @@ import { ToastContainer } from './components/common/ToastContainer';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopSignalBar } from './components/layout/TopSignalBar';
 import { CreateDocFromImageModal } from './components/modals/CreateDocFromImageModal';
+import { CropForDocModal } from './components/modals/CropForDocModal';
 import { AssetsAuditView } from './components/views/AssetsAuditView';
 import { DashboardView } from './components/views/DashboardView';
 import { InfraView } from './components/views/InfraView';
@@ -32,6 +33,7 @@ const MainShell: React.FC = () => {
       <AmbientBackground />
       <ToastContainer />
       <CreateDocFromImageModal />
+      <CropForDocModal />
 
       <div className="max-w-[1540px] mx-auto p-3 sm:p-4 flex gap-4 lg:gap-5 items-start">
         <Sidebar />

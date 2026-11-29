@@ -18,9 +18,14 @@ import {
   INITIAL_THROUGHPUT,
 } from '../data/seedData';
 import {
+  deriveUsageFromRoutingClass,
+  evaluateAssetEligibility,
+} from '../services/assetEligibility';
+import {
   probeModelRuntime,
   probePipelineHealth,
   runDocIntelligenceSummary,
+  runEligibilityVlmAudit,
   runLocalAlignmentBreakdown,
   runVlmMountVerify,
   syncBindAssetToDoc,
@@ -31,9 +36,13 @@ import {
 import type {
   ActivityEvent,
   AssetMount,
+  AssetQualityProfile,
+  AssetRendition,
+  AssetRoutingClass,
   AssetUsage,
   AssetsAuditSubTab,
   AuditStatus,
+  CropRegion,
   DocNamespace,
   DocPriority,
   DocReviewState,
@@ -57,7 +66,7 @@ import type {
   ToastItem,
 } from '../types/lagrange';
 
-const STORAGE_KEY = 'lagrange_console_state_v3';
+const STORAGE_KEY = 'lagrange_console_state_v4';
 
 interface PersistedState {
   pipelines: PipelineEndpointConfig[];
@@ -94,6 +103,20 @@ interface UploadAssetPayload {
   height: number;
   format: 'PNG' | 'JPG' | 'SVG' | 'WEBP';
   previewUrl: string;
+}
+
+interface CropModalState {
+  open: boolean;
+  assetId: string | null;
+  presetDocId?: string;
+  editMountId?: string;
+}
+
+interface MountOptions {
+  cropRegion?: CropRegion;
+  cropLabel?: string;
+  renditionId?: string;
+  editMountId?: string;
 }
 
 interface LagrangeContextValue {
@@ -138,6 +161,14 @@ interface LagrangeContextValue {
   openCreateDocModal: (presetAssetIds?: string[]) => void;
   closeCreateDocModal: () => void;
 
+  // Crop-for-Doc Modal
+  cropModalState: CropModalState;
+  openCropModal: (
+    assetId: string,
+    options?: { presetDocId?: string; editMountId?: string }
+  ) => void;
+  closeCropModal: () => void;
+
   // Pipeline controls
   updatePipelineConfig: (id: PipelineId, patch: Partial<PipelineEndpointConfig>) => void;
   setPipelineStatus: (id: PipelineId, status: SignalStatus) => void;
@@ -145,9 +176,25 @@ interface LagrangeContextValue {
   pingAllPipelines: () => Promise<void>;
   isPingingAll: boolean;
 
-  // Asset Hub actions
+  // Asset Hub, Rendition & Eligibility actions
   uploadImageAsset: (payload: UploadAssetPayload) => ImageAsset;
   updateAssetUsage: (assetId: string, usage: AssetUsage) => void;
+  addAssetRendition: (
+    assetId: string,
+    rendition: Omit<AssetRendition, 'id' | 'sha256Short' | 'createdAt'>
+  ) => void;
+  setPrimaryRendition: (assetId: string, renditionId: string) => void;
+  removeAssetRendition: (assetId: string, renditionId: string) => void;
+  updateAssetQualityProfile: (assetId: string, patch: Partial<AssetQualityProfile>) => void;
+  setAssetEligibilityOverride: (
+    assetId: string,
+    override: AssetRoutingClass | undefined
+  ) => void;
+  auditAssetEligibilityWithVlm: (assetId: string) => Promise<{
+    ok: boolean;
+    verdict: string;
+    recommendedRouting: AssetRoutingClass;
+  }>;
 
   // Filesystem Mount & RAG Studio actions
   mountAssetToDoc: (
@@ -155,7 +202,8 @@ interface LagrangeContextValue {
     docId: string,
     mountType: MountType,
     role: MountRole,
-    confirmState?: MountConfirmState
+    confirmState?: MountConfirmState,
+    options?: MountOptions
   ) => Promise<void>;
   confirmAssetMount: (mountId: string) => Promise<void>;
   unmountAsset: (mountId: string) => Promise<void>;
@@ -275,6 +323,10 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const [createDocModalOpen, setCreateDocModalOpen] = useState(false);
   const [createDocPresetAssetIds, setCreateDocPresetAssetIds] = useState<string[]>([]);
+  const [cropModalState, setCropModalState] = useState<CropModalState>({
+    open: false,
+    assetId: null,
+  });
   const [isPingingAll, setIsPingingAll] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -353,6 +405,22 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const closeCreateDocModal = useCallback(() => {
     setCreateDocModalOpen(false);
+  }, []);
+
+  const openCropModal = useCallback(
+    (assetId: string, options?: { presetDocId?: string; editMountId?: string }) => {
+      setCropModalState({
+        open: true,
+        assetId,
+        presetDocId: options?.presetDocId,
+        editMountId: options?.editMountId,
+      });
+    },
+    []
+  );
+
+  const closeCropModal = useCallback(() => {
+    setCropModalState({ open: false, assetId: null });
   }, []);
 
   const updatePipelineConfig = useCallback(
@@ -454,6 +522,26 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const pseudoHash = Array.from({ length: 64 }, (_, i) =>
         ((payload.nameZh.charCodeAt(i % payload.nameZh.length) + i * 17 + num * 31) % 16).toString(16)
       ).join('');
+      const isVector = payload.format === 'SVG';
+      const hasAlpha = payload.format === 'PNG' || payload.format === 'SVG' || payload.format === 'WEBP';
+      const now = nowDateTimeStr();
+
+      const primaryRendition: AssetRendition = {
+        id: `rnd_${id}_primary`,
+        tier: isVector ? 'vector_master' : 'gen_edit',
+        label: isVector
+          ? 'SVG 矢量源母版'
+          : `${payload.width}×${payload.height} 初始入库规格`,
+        width: payload.width,
+        height: payload.height,
+        format: payload.format,
+        fileSizeKb: isVector ? 18 : 640,
+        sha256Short: pseudoHash.slice(0, 8),
+        isPrimary: true,
+        targetPipelines: isVector ? ['wiki', 'gen_ref', 'gen_edit'] : ['wiki', 'gen_ref'],
+        createdAt: now,
+      };
+
       const newAsset: ImageAsset = {
         id,
         sha256: pseudoHash,
@@ -465,23 +553,42 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         width: payload.width,
         height: payload.height,
         format: payload.format,
+        mediaKind: isVector ? 'vector' : 'raster',
+        svgMeta: isVector
+          ? {
+              viewBox: `0 0 ${payload.width} ${payload.height}`,
+              pathCount: 12,
+              hasEmbeddedRaster: false,
+              cleanAlphaRasterizable: true,
+              colorMode: 'full_color',
+            }
+          : undefined,
+        qualityProfile: {
+          hasAlpha,
+          alphaCleanliness: isVector ? 100 : hasAlpha ? 88 : 20,
+          subjectIsolation: 'single_clean',
+          hasWatermarkOrOverlay: false,
+          hasWikiEntityValue: payload.usage !== 'imggen',
+          lightingCleanliness: isVector ? 100 : 88,
+        },
+        renditions: [primaryRendition],
         previewUrl: payload.previewUrl,
-        sourceTier: 'console_upload',
+        sourceTier: isVector ? 'svg_upload_master' : 'console_upload',
         reviewStatus: 'pending_review',
         boundDocIds: [],
         genReferenceCount: 0,
-        createdAt: nowDateTimeStr(),
+        createdAt: now,
       };
       setAssets((prev) => [newAsset, ...prev]);
       appendEvent({
         pipeline: 'asset',
-        title: `新图片 Inode 入库：${newAsset.nameZh}`,
-        detail: `ID ${newAsset.id} · 已注册到资产管理池，等待挂载至 /wiki 或 /templates。`,
+        title: `新图片 Inode 入库：${newAsset.nameZh} (${newAsset.mediaKind === 'vector' ? 'SVG 矢量' : newAsset.format})`,
+        detail: `ID ${newAsset.id} · 已完成准入门禁评估与主规格注册。`,
         tone: 'success',
       });
       pushToast({
         title: `已入库图片资产「${newAsset.nameZh}」`,
-        description: '可在详情抽屉点击「以此图新建 Doc」直接挂载建档。',
+        description: '可在详情抽屉查看准入评分、派生多尺寸或裁剪挂载。',
         tone: 'success',
       });
       return newAsset;
@@ -505,22 +612,207 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [pushToast]
   );
 
+  const addAssetRendition = useCallback(
+    (
+      assetId: string,
+      rendition: Omit<AssetRendition, 'id' | 'sha256Short' | 'createdAt'>
+    ) => {
+      const target = assets.find((a) => a.id === assetId);
+      if (!target) return;
+      const newRendition: AssetRendition = {
+        ...rendition,
+        id: `rnd_${assetId}_${Date.now().toString(36)}`,
+        sha256Short: Math.random().toString(16).slice(2, 10),
+        createdAt: nowDateTimeStr(),
+      };
+      setAssets((prev) =>
+        prev.map((a) => {
+          if (a.id !== assetId) return a;
+          const nextRenditions = rendition.isPrimary
+            ? [...a.renditions.map((r) => ({ ...r, isPrimary: false })), newRendition]
+            : [...a.renditions, newRendition];
+          const updated: ImageAsset = {
+            ...a,
+            renditions: nextRenditions,
+            width: rendition.isPrimary ? rendition.width : a.width,
+            height: rendition.isPrimary ? rendition.height : a.height,
+          };
+          const evalRes = evaluateAssetEligibility(updated);
+          return {
+            ...updated,
+            usage: deriveUsageFromRoutingClass(evalRes.routingClass),
+          };
+        })
+      );
+      appendEvent({
+        pipeline: 'asset',
+        title: `${rendition.derivedFromVector ? '矢量光栅化派生' : '新增同图尺寸'}：${target.nameZh}`,
+        detail: `${rendition.width}×${rendition.height} ${rendition.format} (${rendition.tier})`,
+        tone: 'success',
+      });
+      pushToast({
+        title: rendition.derivedFromVector
+          ? `已从 SVG 无损光栅化派生 ${rendition.width}×${rendition.height} ${rendition.format}`
+          : `已为「${target.nameZh}」登记新尺寸 ${rendition.width}×${rendition.height}`,
+        description: '同图多尺寸家族与分辨率门禁已即时更新。',
+        tone: 'success',
+      });
+    },
+    [appendEvent, assets, pushToast]
+  );
+
+  const setPrimaryRendition = useCallback(
+    (assetId: string, renditionId: string) => {
+      setAssets((prev) =>
+        prev.map((a) => {
+          if (a.id !== assetId) return a;
+          const targetR = a.renditions.find((r) => r.id === renditionId);
+          if (!targetR) return a;
+          return {
+            ...a,
+            width: targetR.width,
+            height: targetR.height,
+            format: targetR.format,
+            mediaKind: targetR.format === 'SVG' ? 'vector' : a.mediaKind,
+            renditions: a.renditions.map((r) => ({
+              ...r,
+              isPrimary: r.id === renditionId,
+            })),
+          };
+        })
+      );
+      pushToast({ title: '已切换主使用规格变体', tone: 'info' });
+    },
+    [pushToast]
+  );
+
+  const removeAssetRendition = useCallback(
+    (assetId: string, renditionId: string) => {
+      const target = assets.find((a) => a.id === assetId);
+      if (!target || target.renditions.length <= 1) {
+        pushToast({
+          title: '至少需保留 1 个物理规格变体',
+          tone: 'warning',
+        });
+        return;
+      }
+      setAssets((prev) =>
+        prev.map((a) => {
+          if (a.id !== assetId) return a;
+          const remaining = a.renditions.filter((r) => r.id !== renditionId);
+          const hasPrimary = remaining.some((r) => r.isPrimary);
+          const normalized = hasPrimary
+            ? remaining
+            : remaining.map((r, i) => (i === 0 ? { ...r, isPrimary: true } : r));
+          const updated: ImageAsset = { ...a, renditions: normalized };
+          const evalRes = evaluateAssetEligibility(updated);
+          return {
+            ...updated,
+            usage: deriveUsageFromRoutingClass(evalRes.routingClass),
+          };
+        })
+      );
+      pushToast({ title: '已移除该尺寸规格变体', tone: 'info' });
+    },
+    [assets, pushToast]
+  );
+
+  const updateAssetQualityProfile = useCallback(
+    (assetId: string, patch: Partial<AssetQualityProfile>) => {
+      setAssets((prev) =>
+        prev.map((a) => {
+          if (a.id !== assetId) return a;
+          const updated: ImageAsset = {
+            ...a,
+            qualityProfile: { ...a.qualityProfile, ...patch },
+          };
+          const evalRes = evaluateAssetEligibility(updated);
+          return {
+            ...updated,
+            usage: deriveUsageFromRoutingClass(evalRes.routingClass),
+          };
+        })
+      );
+      pushToast({
+        title: '资产质量属性与准入路由已重算',
+        tone: 'info',
+      });
+    },
+    [pushToast]
+  );
+
+  const setAssetEligibilityOverride = useCallback(
+    (assetId: string, override: AssetRoutingClass | undefined) => {
+      setAssets((prev) =>
+        prev.map((a) => {
+          if (a.id !== assetId) return a;
+          const updated: ImageAsset = { ...a, eligibilityOverride: override };
+          const evalRes = evaluateAssetEligibility(updated);
+          return {
+            ...updated,
+            usage: deriveUsageFromRoutingClass(evalRes.routingClass),
+          };
+        })
+      );
+      pushToast({
+        title: override ? '已应用人工准入覆写' : '已恢复规则引擎自动准入判定',
+        tone: 'info',
+      });
+    },
+    [pushToast]
+  );
+
+  const auditAssetEligibilityWithVlm = useCallback(
+    async (assetId: string) => {
+      const asset = assets.find((a) => a.id === assetId);
+      const vlmModel = models.find((m) => m.id === ragModelBindings.vlmModelId);
+      const assetConfig = pipelines.find((p) => p.id === 'asset') ?? INITIAL_PIPELINES[0];
+      if (!asset) {
+        return {
+          ok: false,
+          verdict: '未找到目标资产。',
+          recommendedRouting: 'wiki_only' as AssetRoutingClass,
+        };
+      }
+      const evaluation = evaluateAssetEligibility(asset);
+      const res = await runEligibilityVlmAudit(asset, evaluation, vlmModel, assetConfig);
+      pushToast({
+        title: res.ok ? `${res.modelName} 准入复核完成` : '模型复核不可用',
+        description: res.verdict,
+        tone: res.ok ? 'success' : 'warning',
+      });
+      return {
+        ok: res.ok,
+        verdict: res.verdict,
+        recommendedRouting: res.recommendedRouting,
+      };
+    },
+    [assets, models, pipelines, pushToast, ragModelBindings.vlmModelId]
+  );
+
   const mountAssetToDoc = useCallback(
     async (
       assetId: string,
       docId: string,
       mountType: MountType,
       role: MountRole,
-      confirmState: MountConfirmState = 'confirmed'
+      confirmState: MountConfirmState = 'confirmed',
+      options?: MountOptions
     ) => {
       const targetDoc = docs.find((d) => d.id === docId);
       const targetAsset = assets.find((a) => a.id === assetId);
       if (!targetDoc || !targetAsset) return;
 
       const { total, signals } = runLocalAlignmentBreakdown(targetDoc, targetAsset);
-      const existing = mounts.find(
-        (m) => m.assetId === assetId && m.targetDocId === docId
-      );
+      const existingByEditId = options?.editMountId
+        ? mounts.find((m) => m.id === options.editMountId)
+        : undefined;
+      const existingSameNonCrop = !options?.cropRegion
+        ? mounts.find(
+            (m) => m.assetId === assetId && m.targetDocId === docId && !m.cropRegion
+          )
+        : undefined;
+      const existing = existingByEditId ?? existingSameNonCrop;
 
       if (existing) {
         setMounts((prev) =>
@@ -528,10 +820,16 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             m.id === existing.id
               ? {
                   ...m,
+                  targetDocId: docId,
+                  namespace: targetDoc.namespace,
+                  mountPath: targetDoc.mountPath,
                   mountType,
                   role,
                   confirmState,
                   confirmedAt: confirmState === 'confirmed' ? nowDateTimeStr() : m.confirmedAt,
+                  cropRegion: options?.cropRegion ?? m.cropRegion,
+                  cropLabel: options?.cropLabel ?? m.cropLabel,
+                  renditionId: options?.renditionId ?? m.renditionId,
                 }
               : m
           )
@@ -549,6 +847,9 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           confidence: Number((total / 100).toFixed(2)),
           alignmentSignals: signals,
           confirmedAt: confirmState === 'confirmed' ? nowDateTimeStr() : undefined,
+          cropRegion: options?.cropRegion,
+          cropLabel: options?.cropLabel,
+          renditionId: options?.renditionId,
         };
         setMounts((prev) => [newMount, ...prev]);
       }
@@ -593,15 +894,20 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const ragConfig = pipelines.find((p) => p.id === 'rag') ?? INITIAL_PIPELINES[1];
       await syncBindAssetToDoc(ragConfig, docId, nextBound, nextPrimary);
 
+      const cropTag = options?.cropLabel ? ` [${options.cropLabel}]` : '';
       appendEvent({
         pipeline: 'rag',
-        title: `图片挂载：${targetAsset.nameZh} → ${targetDoc.namespace === 'wiki' ? '/wiki' : '/templates'}`,
+        title: `${options?.cropRegion ? '裁剪挂载' : '图片挂载'}：${targetAsset.nameZh}${cropTag} → ${
+          targetDoc.namespace === 'wiki' ? '/wiki' : '/templates'
+        }`,
         detail: `挂载路径 ${targetDoc.mountPath} (${mountType} · ${confirmState})`,
         tone: 'success',
       });
       pushToast({
-        title: `已挂载「${targetAsset.nameZh}」至 ${targetDoc.namespace === 'wiki' ? 'Wiki' : 'Template'}`,
-        description: `${targetDoc.mountPath} (${mountType})`,
+        title: `已${options?.cropRegion ? '裁剪并挂载' : '挂载'}「${targetAsset.nameZh}」至 ${
+          targetDoc.namespace === 'wiki' ? 'Wiki' : 'Template'
+        }`,
+        description: `${options?.cropLabel ? `${options.cropLabel} · ` : ''}${targetDoc.mountPath}`,
         tone: 'success',
       });
     },
@@ -1155,6 +1461,9 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     createDocPresetAssetIds,
     openCreateDocModal,
     closeCreateDocModal,
+    cropModalState,
+    openCropModal,
+    closeCropModal,
     updatePipelineConfig,
     setPipelineStatus,
     pingPipeline,
@@ -1162,6 +1471,12 @@ export const LagrangeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     isPingingAll,
     uploadImageAsset,
     updateAssetUsage,
+    addAssetRendition,
+    setPrimaryRendition,
+    removeAssetRendition,
+    updateAssetQualityProfile,
+    setAssetEligibilityOverride,
+    auditAssetEligibilityWithVlm,
     mountAssetToDoc,
     confirmAssetMount,
     unmountAsset,

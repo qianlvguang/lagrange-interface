@@ -34,6 +34,89 @@ export type AssetUsage = 'imggen' | 'rag' | 'both';
 
 export type AssetReviewStatus = 'approved' | 'pending_review' | 'rejected';
 
+export type AssetMediaKind = 'vector' | 'raster';
+
+export interface SvgVectorMeta {
+  viewBox: string;
+  pathCount: number;
+  hasEmbeddedRaster: boolean;
+  cleanAlphaRasterizable: boolean;
+  colorMode: 'flat_spot' | 'gradient' | 'full_color';
+}
+
+export type RenditionTier =
+  | 'vector_master'
+  | 'master'
+  | 'gen_edit'
+  | 'rag_embed'
+  | 'web_thumb';
+
+export interface AssetRendition {
+  id: string;
+  tier: RenditionTier;
+  label: string;
+  width: number;
+  height: number;
+  format: 'SVG' | 'PNG' | 'JPG' | 'WEBP';
+  fileSizeKb: number;
+  sha256Short: string;
+  isPrimary: boolean;
+  targetPipelines: ('wiki' | 'gen_ref' | 'gen_edit' | 'ui_thumb')[];
+  derivedFromVector?: boolean;
+  createdAt: string;
+}
+
+export type AssetRoutingClass = 'wiki_only' | 'gen_only' | 'dual_ref_only' | 'dual_full';
+
+export type EditMaterialRole = 'foreground_motif' | 'product_substrate' | 'none';
+
+export type SubjectIsolation =
+  | 'single_clean'
+  | 'multi_object'
+  | 'complex_scene'
+  | 'blank_substrate';
+
+export interface AssetQualityProfile {
+  hasAlpha: boolean;
+  alphaCleanliness: number;
+  subjectIsolation: SubjectIsolation;
+  hasWatermarkOrOverlay: boolean;
+  hasWikiEntityValue: boolean;
+  printableZoneReady?: boolean;
+  lightingCleanliness: number;
+}
+
+export interface EligibilityGateCheck {
+  id: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+  severity: 'pass' | 'warn' | 'block';
+}
+
+export interface AssetEligibilityEvaluation {
+  routingClass: AssetRoutingClass;
+  eligibleWiki: boolean;
+  eligibleGenReference: boolean;
+  eligibleGenEdit: boolean;
+  editMaterialRole: EditMaterialRole;
+  overallScore: number;
+  effectiveWidth: number;
+  effectiveHeight: number;
+  isResolutionIndependent: boolean;
+  gateChecks: EligibilityGateCheck[];
+  rationale: string;
+  recommendedAction: string;
+}
+
+export interface CropRegion {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  aspectPreset?: 'free' | '1:1' | '4:3' | '16:9';
+}
+
 export interface ImageAsset {
   id: string;
   sha256: string;
@@ -45,6 +128,11 @@ export interface ImageAsset {
   width: number;
   height: number;
   format: 'PNG' | 'JPG' | 'SVG' | 'WEBP';
+  mediaKind: AssetMediaKind;
+  svgMeta?: SvgVectorMeta;
+  qualityProfile: AssetQualityProfile;
+  renditions: AssetRendition[];
+  eligibilityOverride?: AssetRoutingClass;
   previewUrl: string;
   sourceTier: string;
   reviewStatus: AssetReviewStatus;
@@ -112,6 +200,9 @@ export interface AssetMount {
   alignmentSignals: AlignmentSignals;
   vlmVerdict?: string;
   confirmedAt?: string;
+  cropRegion?: CropRegion;
+  cropLabel?: string;
+  renditionId?: string;
 }
 
 export interface RagModelBindings {

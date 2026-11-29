@@ -11,6 +11,7 @@ import {
   FolderTree,
   HardDrive,
   Link2,
+  Scissors,
   Search,
   Sparkles,
   Terminal,
@@ -21,10 +22,15 @@ import {
 } from 'lucide-react';
 import { useLagrange } from '../../context/LagrangeContext';
 import {
+  ROUTING_CLASS_META,
+  evaluateAssetEligibility,
+} from '../../services/assetEligibility';
+import {
   runLocalAlignmentBreakdown,
   type DocIntelligenceSummaryResult,
 } from '../../services/pipelineAdapter';
 import type { MountRole, MountType, RagDoc } from '../../types/lagrange';
+import { CroppedAssetPreview } from '../common/CroppedAssetPreview';
 import { GlassCard } from '../common/GlassCard';
 import { SignalLight } from '../common/SignalLight';
 import { RagQueryPlayground } from './RagQueryPlayground';
@@ -46,6 +52,7 @@ export const RagStudioView: React.FC = () => {
     setSelectedDocId,
     openDocInStudio,
     openCreateDocModal,
+    openCropModal,
     mountAssetToDoc,
     confirmAssetMount,
     unmountAsset,
@@ -409,8 +416,9 @@ export const RagStudioView: React.FC = () => {
                 {filteredDocs.map((doc) => {
                   const active = currentDoc?.id === doc.id;
                   const docDirectMounts = mounts.filter((m) => m.targetDocId === doc.id);
+                  const firstMount = docDirectMounts[0];
                   const thumbAssetId =
-                    docDirectMounts[0]?.assetId ?? doc.primaryAssetId;
+                    firstMount?.assetId ?? doc.primaryAssetId;
                   const thumb = thumbAssetId
                     ? assets.find((a) => a.id === thumbAssetId)?.previewUrl
                     : null;
@@ -428,10 +436,11 @@ export const RagStudioView: React.FC = () => {
                     >
                       <div className="w-11 h-11 rounded-xl bg-[#EFEAE0] overflow-hidden shrink-0 flex items-center justify-center border border-[#1C1B18]/8">
                         {thumb ? (
-                          <img
+                          <CroppedAssetPreview
                             src={thumb}
                             alt={doc.title}
-                            className="w-full h-full object-cover"
+                            cropRegion={firstMount?.cropRegion}
+                            className="w-full h-full"
                           />
                         ) : doc.namespace === 'wiki' ? (
                           <BookOpen className="w-4 h-4 text-[#8C887F]" />
@@ -788,22 +797,40 @@ export const RagStudioView: React.FC = () => {
                             const asset = assets.find((a) => a.id === mnt.assetId);
                             if (!asset) return null;
                             const isConfirmed = mnt.confirmState === 'confirmed';
+                            const ev = evaluateAssetEligibility(asset);
+                            const routingMeta = ROUTING_CLASS_META[ev.routingClass];
                             return (
                               <div
                                 key={mnt.id}
                                 className="p-3 rounded-2xl bg-white/80 border border-white flex flex-wrap items-center justify-between gap-3"
                               >
                                 <div className="flex items-center gap-3 min-w-0 flex-1">
-                                  <img
+                                  <CroppedAssetPreview
                                     src={asset.previewUrl}
                                     alt={asset.nameZh}
+                                    cropRegion={mnt.cropRegion}
+                                    showCropBadge={Boolean(mnt.cropRegion)}
                                     onClick={() => inspectAssetInHub(asset.id)}
-                                    className="w-14 h-14 rounded-xl object-cover bg-[#F3EFE6] shrink-0 cursor-pointer"
+                                    className="w-14 h-14 rounded-xl shrink-0 border border-[#1C1B18]/8"
                                   />
                                   <div className="min-w-0 flex-1">
                                     <div className="flex flex-wrap items-center gap-1.5">
                                       <span className="text-xs font-semibold text-[#1C1B18]">
                                         {asset.nameZh}
+                                      </span>
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded font-mono text-[9.5px] font-semibold ${
+                                          asset.mediaKind === 'vector'
+                                            ? 'bg-[#6B46C1]/14 text-[#553C9A]'
+                                            : 'bg-[#1C1B18]/8 text-[#5F5C55]'
+                                        }`}
+                                      >
+                                        {asset.mediaKind === 'vector' ? 'SVG 矢量' : asset.format}
+                                      </span>
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded-full text-[9.5px] font-medium ${routingMeta.badgeCls}`}
+                                      >
+                                        {routingMeta.shortLabel}
                                       </span>
                                       <span className="px-1.5 py-0.5 rounded bg-[#1C1B18]/8 font-mono text-[10px] text-[#1C1B18]">
                                         {mnt.mountType}
@@ -819,9 +846,23 @@ export const RagStudioView: React.FC = () => {
                                       </span>
                                     </div>
                                     <div className="text-[10.5px] font-mono text-[#8C887F] mt-0.5 truncate">
-                                      inode:{asset.sha256.slice(0, 12)} · role:{mnt.role} · 置信{' '}
-                                      {Math.round(mnt.confidence * 100)}%
+                                      inode:{asset.sha256.slice(0, 10)} · {asset.renditions.length} 尺寸 · role:
+                                      {mnt.role} · 置信 {Math.round(mnt.confidence * 100)}%
                                     </div>
+                                    {mnt.cropRegion && (
+                                      <div className="text-[10.5px] font-mono text-[#C66343] mt-0.5 flex flex-wrap items-center gap-1.5">
+                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#D97757]/12">
+                                          <Scissors className="w-2.5 h-2.5" />
+                                          局部裁剪 · {mnt.cropLabel ?? '自定义区域'}
+                                        </span>
+                                        <span className="text-[#8C887F]">
+                                          ({Math.round(mnt.cropRegion.x * 100)}%,{' '}
+                                          {Math.round(mnt.cropRegion.y * 100)}%,{' '}
+                                          {Math.round(mnt.cropRegion.w * 100)}%×
+                                          {Math.round(mnt.cropRegion.h * 100)}%)
+                                        </span>
+                                      </div>
+                                    )}
                                     {mnt.vlmVerdict && (
                                       <div className="text-[11px] text-[#246A47] mt-1">
                                         {mnt.vlmVerdict}
@@ -831,6 +872,20 @@ export const RagStudioView: React.FC = () => {
                                 </div>
 
                                 <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openCropModal(asset.id, {
+                                        presetDocId: currentDoc.id,
+                                        editMountId: mnt.id,
+                                      })
+                                    }
+                                    className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-[#D97757]/10 text-[#1C1B18] hover:text-[#C66343] border border-[#1C1B18]/10 text-xs font-medium flex items-center gap-1 transition-colors"
+                                    title="调整此挂载点的局部裁剪框"
+                                  >
+                                    <Scissors className="w-3.5 h-3.5 text-[#D97757]" />
+                                    裁剪
+                                  </button>
                                   {!isConfirmed && (
                                     <button
                                       type="button"
@@ -936,6 +991,8 @@ export const RagStudioView: React.FC = () => {
                         {alignmentPool.slice(0, 8).map(({ asset, total, signals, isCandidate }) => {
                           const key = `${currentDoc.id}:${asset.id}`;
                           const fb = vlmFeedback[key];
+                          const ev = evaluateAssetEligibility(asset);
+                          const routingMeta = ROUTING_CLASS_META[ev.routingClass];
                           const targetMountType: MountType =
                             currentDoc.namespace === 'wiki' ? 'canonical' : 'case_attachment';
                           const targetRole: MountRole =
@@ -971,6 +1028,20 @@ export const RagStudioView: React.FC = () => {
                                       {total}%
                                     </span>
                                   </div>
+                                  <div className="flex flex-wrap items-center gap-1 mt-1">
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold ${
+                                        asset.mediaKind === 'vector'
+                                          ? 'bg-[#6B46C1]/14 text-[#553C9A]'
+                                          : 'bg-[#1C1B18]/8 text-[#5F5C55]'
+                                      }`}
+                                    >
+                                      {asset.mediaKind === 'vector' ? 'SVG 矢量' : asset.format}
+                                    </span>
+                                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-medium ${routingMeta.badgeCls}`}>
+                                      {routingMeta.shortLabel}
+                                    </span>
+                                  </div>
                                   <div className="mt-1.5 grid grid-cols-3 gap-1 text-[10px] font-mono text-[#5F5C55]">
                                     <span className="bg-white/75 px-1.5 py-0.5 rounded">
                                       L0 {(signals.l0Anchor * 100).toFixed(0)}
@@ -984,6 +1055,13 @@ export const RagStudioView: React.FC = () => {
                                   </div>
                                 </div>
                               </div>
+
+                              {currentDoc.namespace === 'wiki' &&
+                                ev.routingClass === 'gen_only' && (
+                                  <div className="px-2 py-1 rounded-lg bg-[#C07A28]/10 text-[#9C611B] text-[10px]">
+                                    提示：该图为仅生图底材/贴图，挂载 /wiki 前请确认仅作对照。
+                                  </div>
+                                )}
 
                               {fb && (
                                 <div
@@ -1002,10 +1080,20 @@ export const RagStudioView: React.FC = () => {
                                   type="button"
                                   disabled={verifyingAssetId === asset.id}
                                   onClick={() => handleVlmVerify(asset.id)}
-                                  className="px-2.5 py-1.5 rounded-xl bg-white/85 hover:bg-white text-[11px] font-medium text-[#1C1B18] border border-[#1C1B18]/10 flex items-center gap-1 transition-colors disabled:opacity-50"
+                                  className="px-2 py-1.5 rounded-xl bg-white/85 hover:bg-white text-[11px] font-medium text-[#1C1B18] border border-[#1C1B18]/10 flex items-center gap-1 transition-colors disabled:opacity-50"
                                 >
                                   <Cpu className="w-3 h-3 text-[#D97757]" />
-                                  {verifyingAssetId === asset.id ? '核验中...' : 'VLM 核验'}
+                                  {verifyingAssetId === asset.id ? '核验中...' : 'VLM'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openCropModal(asset.id, { presetDocId: currentDoc.id })
+                                  }
+                                  className="px-2 py-1.5 rounded-xl bg-white/85 hover:bg-white text-[11px] font-medium text-[#1C1B18] border border-[#1C1B18]/10 flex items-center gap-1 transition-colors"
+                                >
+                                  <Scissors className="w-3 h-3 text-[#D97757]" />
+                                  裁剪挂载
                                 </button>
                                 <button
                                   type="button"
@@ -1018,10 +1106,10 @@ export const RagStudioView: React.FC = () => {
                                       'confirmed'
                                     )
                                   }
-                                  className="flex-1 py-1.5 px-2.5 rounded-xl bg-[#D97757] hover:bg-[#C66343] text-white text-[11px] font-medium flex items-center justify-center gap-1 transition-colors"
+                                  className="flex-1 py-1.5 px-2 rounded-xl bg-[#D97757] hover:bg-[#C66343] text-white text-[11px] font-medium flex items-center justify-center gap-1 transition-colors"
                                 >
                                   <HardDrive className="w-3 h-3" />
-                                  挂载 ({targetMountType})
+                                  整图挂载
                                 </button>
                               </div>
                             </div>
