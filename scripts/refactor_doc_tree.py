@@ -2,7 +2,7 @@
 """
 Deterministic v2 refactor for RAG system doc_tree.jsonl.
 
-Reads /Users/nitro/Downloads/doc_tree.jsonl (or falls back to workspace
+Reads --source (or falls back to workspace
 data/doc_tree/doc_tree_refactored.jsonl using legacy_folder) and isolates:
   - namespace = "wiki"       (/wiki/..., 5 knowledge domains)
   - namespace = "template"   (/templates/..., audit prompts & rule templates)
@@ -22,7 +22,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-DOWNLOADS_SOURCE = Path("/Users/nitro/Downloads/doc_tree.jsonl")
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 OUT_JSONL = REPO_ROOT / "data" / "doc_tree" / "doc_tree_refactored.jsonl"
@@ -276,14 +276,7 @@ def serialize_node(node: dict[str, Any], max_samples: int = 8) -> dict[str, Any]
     return out
 
 
-def load_source_rows() -> tuple[list[dict[str, Any]], str]:
-    if DOWNLOADS_SOURCE.exists():
-        path = DOWNLOADS_SOURCE
-    elif OUT_JSONL.exists():
-        path = OUT_JSONL
-    else:
-        raise FileNotFoundError(f"Neither {DOWNLOADS_SOURCE} nor {OUT_JSONL} exists")
-
+def load_source_rows(path: Path = OUT_JSONL) -> tuple[list[dict[str, Any]], str]:
     rows: list[dict[str, Any]] = []
     with path.open("r", encoding="utf-8") as f:
         for line in f:
@@ -298,7 +291,19 @@ def load_source_rows() -> tuple[list[dict[str, Any]], str]:
 
 
 def main() -> None:
-    rows, used_source = load_source_rows()
+    import argparse
+    import hashlib
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, default=OUT_JSONL)
+    parser.add_argument("--out-dir", type=Path, help="可选，输出到独立目录以预览四个文件")
+    args = parser.parse_args()
+    dest = args.out_dir
+    out_rows, out_tree, out_report, out_ts = [
+        dest / p.relative_to(REPO_ROOT) if dest else p
+        for p in (OUT_JSONL, OUT_HIERARCHY, OUT_REPORT, OUT_TS)
+    ]
+    rows, used_source = load_source_rows(args.source)
+    used_source = args.source.name + " sha256=" + hashlib.sha256(args.source.read_bytes()).hexdigest()
 
     title_to_ids: dict[str, list[str]] = defaultdict(list)
     for r in rows:
@@ -423,11 +428,11 @@ def main() -> None:
     template_tree = [serialize_node(c) for c in sorted(trees["template"].values(), key=lambda x: x["name"])]
     quarantine_tree = [serialize_node(c) for c in sorted(trees["quarantine"].values(), key=lambda x: x["name"])]
 
-    OUT_JSONL.parent.mkdir(parents=True, exist_ok=True)
-    OUT_REPORT.parent.mkdir(parents=True, exist_ok=True)
-    OUT_TS.parent.mkdir(parents=True, exist_ok=True)
+    out_rows.parent.mkdir(parents=True, exist_ok=True)
+    out_report.parent.mkdir(parents=True, exist_ok=True)
+    out_ts.parent.mkdir(parents=True, exist_ok=True)
 
-    with OUT_JSONL.open("w", encoding="utf-8") as f:
+    with out_rows.open("w", encoding="utf-8") as f:
         for row in classified:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
@@ -477,7 +482,7 @@ def main() -> None:
         "templateTree": template_tree,
         "quarantineTree": quarantine_tree,
     }
-    with OUT_HIERARCHY.open("w", encoding="utf-8") as f:
+    with out_tree.open("w", encoding="utf-8") as f:
         json.dump(hierarchy_payload, f, ensure_ascii=False, indent=2)
 
     ts_content = (
@@ -534,7 +539,7 @@ def main() -> None:
         f"export const RAG_TEMPLATE_TREE: RagTreeNode[] = {json.dumps(template_tree, ensure_ascii=False, indent=2)};\n\n"
         f"export const RAG_QUARANTINE_TREE: RagTreeNode[] = {json.dumps(quarantine_tree, ensure_ascii=False, indent=2)};\n"
     )
-    OUT_TS.write_text(ts_content, encoding="utf-8")
+    out_ts.write_text(ts_content, encoding="utf-8")
 
     # ASCII trees for report
     def render_ascii(title: str, nodes: list[dict[str, Any]]) -> str:
@@ -596,7 +601,7 @@ def main() -> None:
 |---|---:|---|
 {chr(10).join(mapping_rows)}
 """
-    OUT_REPORT.write_text(report, encoding="utf-8")
+    out_report.write_text(report, encoding="utf-8")
 
     print(json.dumps(summary, ensure_ascii=False, indent=2))
 

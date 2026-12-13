@@ -1,5 +1,7 @@
 # lagrange-interface
 
+[文档树转换器](scripts/refactor_doc_tree.py)支持 `python3 scripts/refactor_doc_tree.py --source <输入.jsonl> --out-dir <独立预览目录>`，输出树、行表、报告和前端数据。默认输入为仓内已有行表，来源指纹随报告保留。
+
 **Lagrange 多模态管线集成前端系统** — 面向「图片资产管理管线」「RAG 知识检索管线」「程序化生图管线」与「模型推理集群」的统一交互控制台，采用 **Claude 暖羊皮纸风格 × 雾面毛玻璃质感 × 动态拓扑流光** 设计。
 
 > 本仓库聚焦前端控制台与双模式接口适配层（`Mock` 沙盒 + `Live REST`），三条后端管线本身独立部署接入，不耦合后端源码。
